@@ -878,6 +878,29 @@ std::string last_served_model(const std::vector<Message> &history)
     return std::string();
 }
 
+// Tells the status bar what the conversation now occupies. The server's own
+// count for the last turn is preferred; TinyCA's estimate stands in when the
+// server reports none, flagged as an estimate rather than passed off as
+// measured (a wrong number here reads exactly like a right one).
+void report_tokens(StatusBar &bar, const Config &config, const std::vector<Message> &history)
+{
+    for (size_t i = history.size(); i-- > 0;)
+    {
+        const Message &m = history[i];
+        if (m.role != "assistant")
+            continue;
+        if (m.prompt_tokens >= 0 || m.completion_tokens >= 0)
+        {
+            const int used =
+                (m.prompt_tokens < 0 ? 0 : m.prompt_tokens) + (m.completion_tokens < 0 ? 0 : m.completion_tokens);
+            bar.set_tokens(used, false, config.llm_context_tokens);
+            return;
+        }
+        break; // only the latest turn is asked; older ones describe older states
+    }
+    bar.set_tokens(static_cast<int>(estimate_context_tokens(history)), true, config.llm_context_tokens);
+}
+
 // The lines a session had typed into it, for the REPL's up arrow. Only role
 // "user" qualifies: tool output is role "tool", and the system prompt is not
 // something anyone typed.
@@ -1291,6 +1314,7 @@ int main(int argc, char **argv)
         // that never reached the server is not evidence of anything.
         if (!served.empty() && status_bar.info().thinking_supported == Support::Unknown)
             status_bar.set_thinking_supported(Support::No);
+        report_tokens(status_bar, config, history);
         status_bar.set_status(AgentStatus::WaitingForInput);
         return result;
     };
@@ -1346,6 +1370,7 @@ int main(int argc, char **argv)
 
     std::cout << "TinyCA ready. Type a task, or /help for commands.\n";
     status_bar.enable(config.appearance_status_bar && isatty(STDOUT_FILENO) != 0);
+    report_tokens(status_bar, config, history); // a restored conversation already occupies context
     status_bar.set_status(AgentStatus::WaitingForInput);
     if (!config.cli_task_prompt.empty())
         print_final_result(run_turn(config.cli_task_prompt));

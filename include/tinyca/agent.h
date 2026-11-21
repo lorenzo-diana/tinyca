@@ -23,6 +23,12 @@ namespace tinyca
 // The agent loop (SPEC.md §9). Owns none of its dependencies -- all injected
 // by reference, so tests can swap in a mock transport (mockllm) without
 // touching this class, and the real CLI (D6.5) owns construction/lifetime.
+// A tokenizer-free estimate of what `history` occupies: bytes/4, which errs
+// high for code -- the safe direction for a budget check. Exposed because the
+// status bar needs the same number when the server reports none, and two
+// estimates of one quantity drift apart (SPEC.md §9).
+long estimate_context_tokens(const std::vector<Message> &history);
+
 class Agent
 {
   public:

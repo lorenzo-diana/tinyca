@@ -877,6 +877,12 @@ Each field reports measured state, never configuration:
 
 - The **model** is the name the server returns with its reply, not
   `llm.model_id` (which is only what was requested, see §3).
+- **Token X / Y** is the server's own count for the last turn against
+  `llm.context_tokens`. A server that reports no usage gets TinyCA's bytes/4
+  estimate, marked `~`: the same estimator the context-budget abort uses (§9),
+  exposed once rather than reimplemented, because two estimates of one
+  quantity drift apart. An estimate that looked measured would be worse than
+  no number -- hence the marker, and `?` before anything is known.
 - **Thinking supported** is `YES` only once reasoning has arrived on the stream
   and `NO` only once a REPLY HAS ARRIVED carrying none; before that it is `?`.
   Two things are deliberately not treated as evidence: a model that merely had

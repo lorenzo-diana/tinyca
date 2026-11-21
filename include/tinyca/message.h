@@ -49,6 +49,18 @@ struct Message
     // record of which weights produced a turn -- and the only way to notice
     // that an endpoint is serving something else entirely.
     std::string served_model;
+    // Token counts for THIS turn, as reported by the server: the prompt it
+    // processed and the reply it generated. -1 means the server said nothing,
+    // which is the honest answer for a server that does not report usage --
+    // TinyCA never estimates them, because a wrong number here reads exactly
+    // like a right one.
+    //
+    // Three wire shapes carry them (see OpenAIChatCodec): OpenAI's `usage`
+    // {prompt_tokens, completion_tokens}, llama.cpp's /completion
+    // {tokens_evaluated, tokens_predicted}, and llama.cpp's `timings`
+    // {prompt_n, predicted_n}.
+    int prompt_tokens = -1;
+    int completion_tokens = -1;
 };
 
 } // namespace tinyca

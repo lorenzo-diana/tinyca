@@ -55,6 +55,61 @@ ToolCall tool_call_from_json(const json &tc)
     return call;
 }
 
+// Token counts for the turn, from whichever shape the server speaks. Absent
+// fields leave the existing values alone: a streamed reply gets its counts in
+// the LAST chunk, so every earlier chunk must not clear what is not there yet.
+//
+// The shapes are tried in order of authority, and the first one that answers
+// wins -- they do NOT all mean the same thing:
+//
+//  1. OpenAI's `usage`: prompt_tokens is the WHOLE prompt. Authoritative.
+//  2. llama.cpp's `timings`: prompt_n counts only the tokens this request had
+//     to EVALUATE, with the KV-cache hit reported separately as cache_n. On a
+//     warm cache prompt_n is tiny -- measured against llama-server serving
+//     Qwen3-4B: a 10-token prompt came back as {cache_n: 9, prompt_n: 1},
+//     and a ~730-token conversation as prompt_tokens 16. Reading prompt_n as
+//     the prompt size therefore under-reports the context in use by whatever
+//     was cached, which is nearly all of it. prompt_n + cache_n is the prompt.
+//  3. The native /completion shape's tokens_evaluated, which is prompt_n under
+//     another name, so it gets the same cache_n treatment.
+//
+// AUDIT NOTE: this server sends NO `usage` on the streaming path (verified
+// against llama-server/Qwen3-4B, 2026-11-21), so shape 2 is what actually
+// answers in the default configuration -- the ordering above is not academic.
+void read_token_usage(const json &j, Message &out)
+{
+    const json *timings = (j.contains("timings") && j["timings"].is_object()) ? &j["timings"] : nullptr;
+    const int cached =
+        (timings != nullptr && (*timings).contains("cache_n") && (*timings)["cache_n"].is_number_integer())
+            ? (*timings)["cache_n"].get<int>()
+            : 0;
+
+    if (j.contains("usage") && j["usage"].is_object())
+    {
+        const json &u = j["usage"];
+        if (u.contains("prompt_tokens") && u["prompt_tokens"].is_number_integer())
+            out.prompt_tokens = u["prompt_tokens"].get<int>();
+        if (u.contains("completion_tokens") && u["completion_tokens"].is_number_integer())
+            out.completion_tokens = u["completion_tokens"].get<int>();
+        if (out.prompt_tokens >= 0 && out.completion_tokens >= 0)
+            return;
+    }
+
+    if (j.contains("tokens_evaluated") && j["tokens_evaluated"].is_number_integer())
+        out.prompt_tokens = j["tokens_evaluated"].get<int>() + cached;
+    if (j.contains("tokens_predicted") && j["tokens_predicted"].is_number_integer())
+        out.completion_tokens = j["tokens_predicted"].get<int>();
+
+    if (timings != nullptr)
+    {
+        const json &t = *timings;
+        if (out.prompt_tokens < 0 && t.contains("prompt_n") && t["prompt_n"].is_number_integer())
+            out.prompt_tokens = t["prompt_n"].get<int>() + cached;
+        if (out.completion_tokens < 0 && t.contains("predicted_n") && t["predicted_n"].is_number_integer())
+            out.completion_tokens = t["predicted_n"].get<int>();
+    }
+}
+
 } // namespace
 
 std::string OpenAIChatCodec::encode_request(const std::vector<Message> &history, const RequestOptions &options)
@@ -159,6 +214,7 @@ bool OpenAIChatCodec::decode_response(const std::string &body, Message &out, std
         if (msg.contains("tool_calls") && msg["tool_calls"].is_array())
             for (const auto &tc : msg["tool_calls"])
                 out.tool_calls.push_back(tool_call_from_json(tc));
+        read_token_usage(j, out);
         return true;
     }
 
@@ -171,6 +227,7 @@ bool OpenAIChatCodec::decode_response(const std::string &body, Message &out, std
         out.content = j["content"].is_string() ? j["content"].get<std::string>() : j["content"].dump();
         out.tool_calls.clear();
         out.finish_reason = j.value("stopped_limit", false) ? "length" : "stop";
+        read_token_usage(j, out);
         return true;
     }
 
@@ -266,6 +323,7 @@ bool OpenAIChatCodec::decode_stream_chunk(const std::string &chunk_json, Message
             accumulator.finish_reason = choice["finish_reason"].get<std::string>();
         if (accumulator.role.empty())
             accumulator.role = "assistant";
+        read_token_usage(j, accumulator);
         return true;
     }
 
@@ -276,6 +334,7 @@ bool OpenAIChatCodec::decode_stream_chunk(const std::string &chunk_json, Message
         accumulator.content += j["content"].is_string() ? j["content"].get<std::string>() : j["content"].dump();
         if (j.value("stopped_limit", false))
             accumulator.finish_reason = "length";
+        read_token_usage(j, accumulator);
         return true;
     }
 

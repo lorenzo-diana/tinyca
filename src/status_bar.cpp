@@ -117,6 +117,14 @@ std::string render_status_bar(const StatusInfo &info, const Appearance &style, s
     const std::string full_b = " | Thinking showed: ";
     const std::string short_a = " | Think: ";
     const std::string short_b = " | Show: ";
+
+    // "Token X / Y", in one form only: the spaced spelling is what the bar
+    // promises, and a second spelling for narrow terminals would save two
+    // columns at the price of the field looking different on every machine.
+    const std::string used_text =
+        info.tokens_used < 0 ? std::string("?") : (info.tokens_estimated ? "~" : "") + std::to_string(info.tokens_used);
+    const std::string limit_text = info.tokens_limit <= 0 ? std::string("?") : std::to_string(info.tokens_limit);
+    const std::string token_field = " | Token " + used_text + " / " + limit_text + " ";
     const size_t kModelMinimum = 16; // below this a model name says nothing
 
     // Measured against the LONGEST status, not the current one: deciding per
@@ -135,25 +143,36 @@ std::string render_status_bar(const StatusInfo &info, const Appearance &style, s
     std::string label_a = full_a;
     std::string label_b = full_b;
     const size_t full_fixed =
-        widest_prefix + full_a.size() + supported_text.size() + full_b.size() + shown_text.size() + 1;
+        widest_prefix + full_a.size() + supported_text.size() + full_b.size() + shown_text.size() + token_field.size();
     if (full_fixed + model.size() > width && full_fixed + kModelMinimum > width)
     {
         label_a = short_a;
         label_b = short_b;
     }
 
-    const std::string suffix = label_a + supported_text + label_b + shown_text + " ";
+    const std::string suffix = label_a + supported_text + label_b + shown_text + token_field;
     // AUDIT NOTE: width, truncation and padding are all BYTE counts. The fixed
     // text is ASCII, so the only input that can make bytes differ from columns
     // is the model name -- a multi-byte name is truncated mid-character and
     // over-padded, which shows as one broken glyph and a short background, not
     // as a wrapped bar. Server model names are ASCII in practice.
+    // The model name is the only unbounded field, so it is what gets cut: the
+    // status is the part being watched. It is cut to fit the WIDEST status and
+    // the longest thinking answer rather than the current ones -- sized per
+    // draw, the name grew and shrank every time either changed, which reads as
+    // the field jittering (observed against a live server whose name is 44
+    // characters). What still moves it is the token count's own printed width
+    // (3 digits to 4, or the estimate's "~"), which only padding the number
+    // could hide, and a padded count looks like a column of its own.
+    // "YES" is the longest of {?, NO, YES}, so the budget is computed as if the
+    // answer were always YES: otherwise the name shifted by a character the
+    // moment the thinking field resolved.
+    const size_t widest_suffix = suffix.size() + (3 - supported_text.size());
+
     std::string shown_model = model;
-    if (prefix.size() + shown_model.size() + suffix.size() > width)
+    if (widest_prefix + shown_model.size() + widest_suffix > width)
     {
-        // The model name is the only unbounded field, so it is what gets cut:
-        // the status is the part being watched.
-        const size_t fixed = prefix.size() + suffix.size();
+        const size_t fixed = widest_prefix + widest_suffix;
         shown_model = (fixed + 2 > width) ? std::string() : model.substr(0, width - fixed - 1) + "~";
     }
 
@@ -174,7 +193,7 @@ std::string render_status_bar(const StatusInfo &info, const Appearance &style, s
                                                 bar);
     const std::string shown_styled = styled(shown_text, info.thinking_shown ? style.status_yes : style.status_no, bar);
 
-    std::string out = bar + prefix + shown_model + label_a + supported_styled + label_b + shown_styled + " ";
+    std::string out = bar + prefix + shown_model + label_a + supported_styled + label_b + shown_styled + token_field;
 
     // Padded with spaces so the background covers the whole width. ESC[K also
     // clears to the end of the line, but it does not paint the background on
@@ -298,6 +317,16 @@ void StatusBar::set_thinking_shown(bool shown)
     if (info_.thinking_shown == shown)
         return;
     info_.thinking_shown = shown;
+    draw();
+}
+
+void StatusBar::set_tokens(int used, bool estimated, int limit)
+{
+    if (info_.tokens_used == used && info_.tokens_estimated == estimated && info_.tokens_limit == limit)
+        return;
+    info_.tokens_used = used;
+    info_.tokens_estimated = estimated;
+    info_.tokens_limit = limit;
     draw();
 }
 

@@ -62,6 +62,15 @@ struct StatusInfo
     std::string model; // as reported by the server
     Support thinking_supported = Support::Unknown;
     bool thinking_shown = false;
+    // "Token X / Y": what the conversation occupies, and the window it has to
+    // fit in (llm.context_tokens). X is the server's own count for the last
+    // turn when it reports one -- prompt plus reply, i.e. roughly where the
+    // next request starts from. When it does not, TinyCA's own estimate is
+    // shown with a leading "~" rather than passed off as measured. -1 and 0
+    // mean "not known yet" and render as "?".
+    int tokens_used = -1;
+    bool tokens_estimated = false;
+    int tokens_limit = 0;
 };
 
 // The bar as a single line of text with styling applied, padded to `width` so
@@ -119,6 +128,7 @@ class StatusBar
     void set_model(const std::string &model);
     void set_thinking_supported(Support supported);
     void set_thinking_shown(bool shown);
+    void set_tokens(int used, bool estimated, int limit);
 
     void draw();
     void disable();

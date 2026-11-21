@@ -328,8 +328,78 @@ void test_reasoning_content_is_decoded()
     TINYCA_CHECK_EQ(inlined.content, std::string("<think>hm</think>done"));
 }
 
+// Token counts come in three shapes across the servers this talks to, and the
+// status bar must not pass an absent count off as zero.
+void test_token_usage_is_read_from_all_three_shapes()
+{
+    tinyca::OpenAIChatCodec codec;
+    std::string err;
+
+    // 1. OpenAI's `usage`, buffered.
+    tinyca::Message a;
+    TINYCA_CHECK(codec.decode_response(R"({"choices":[{"message":{"role":"assistant","content":"hi"},
+        "finish_reason":"stop"}],"usage":{"prompt_tokens":1200,"completion_tokens":34}})",
+                                       a, err));
+    TINYCA_CHECK_EQ(a.prompt_tokens, 1200);
+    TINYCA_CHECK_EQ(a.completion_tokens, 34);
+
+    // 2. llama.cpp's native /completion shape.
+    tinyca::Message b;
+    TINYCA_CHECK(codec.decode_response(R"({"content":"hi","tokens_evaluated":900,"tokens_predicted":12})", b, err));
+    TINYCA_CHECK_EQ(b.prompt_tokens, 900);
+    TINYCA_CHECK_EQ(b.completion_tokens, 12);
+
+    // 3. llama.cpp's `timings`, which is what actually answers on the
+    // streaming path -- that server sends no `usage` there at all.
+    tinyca::Message c;
+    TINYCA_CHECK(codec.decode_stream_chunk(R"({"choices":[{"delta":{"content":"hi"}}],
+        "timings":{"prompt_n":77,"predicted_n":5}})",
+                                           c, err));
+    TINYCA_CHECK_EQ(c.prompt_tokens, 77);
+    TINYCA_CHECK_EQ(c.completion_tokens, 5);
+
+    // ...and prompt_n is NOT the prompt size: it counts what this request had
+    // to evaluate, with the KV-cache hit reported separately. Measured against
+    // llama-server: a 10-token prompt came back as {cache_n: 9, prompt_n: 1}.
+    // Reading prompt_n alone under-reported a ~730-token conversation as 16.
+    tinyca::Message cached;
+    TINYCA_CHECK(codec.decode_stream_chunk(R"({"choices":[{"delta":{}}],
+        "timings":{"cache_n":9,"prompt_n":1,"predicted_n":8}})",
+                                           cached, err));
+    TINYCA_CHECK_EQ(cached.prompt_tokens, 10); // 1 evaluated + 9 cached
+    TINYCA_CHECK_EQ(cached.completion_tokens, 8);
+
+    // `usage` is authoritative where both are present: it already counts the
+    // cached tokens, so adding cache_n to it would double-count them.
+    tinyca::Message both;
+    TINYCA_CHECK(codec.decode_response(R"({"choices":[{"message":{"role":"assistant","content":"hi"}}],
+        "usage":{"prompt_tokens":10,"completion_tokens":8},
+        "timings":{"cache_n":9,"prompt_n":1,"predicted_n":8}})",
+                                       both, err));
+    TINYCA_CHECK_EQ(both.prompt_tokens, 10);
+    TINYCA_CHECK_EQ(both.completion_tokens, 8);
+
+    // A server that reports nothing leaves -1, which the bar renders as "?"
+    // rather than as a measured zero.
+    tinyca::Message d;
+    TINYCA_CHECK(codec.decode_response(R"({"choices":[{"message":{"role":"assistant","content":"hi"}}]})", d, err));
+    TINYCA_CHECK_EQ(d.prompt_tokens, -1);
+    TINYCA_CHECK_EQ(d.completion_tokens, -1);
+
+    // Streamed usage arrives in the LAST chunk: earlier chunks must not clear
+    // it, and the final one must not be the only chunk that counts.
+    tinyca::Message e;
+    TINYCA_CHECK(codec.decode_stream_chunk(R"({"choices":[{"delta":{"content":"a"}}],
+        "usage":{"prompt_tokens":10,"completion_tokens":1}})",
+                                           e, err));
+    TINYCA_CHECK(codec.decode_stream_chunk(R"({"choices":[{"delta":{"content":"b"}}]})", e, err));
+    TINYCA_CHECK_EQ(e.prompt_tokens, 10);
+    TINYCA_CHECK_EQ(e.content, std::string("ab"));
+}
+
 void run_all_tests()
 {
+    TINYCA_RUN(test_token_usage_is_read_from_all_three_shapes);
     TINYCA_RUN(test_encode_chat_mode_basic_shape);
     TINYCA_RUN(test_encode_native_completion_mode_renders_chatml_and_grammar);
     TINYCA_RUN(test_encode_native_completion_synthesizes_tool_call_text_for_history);

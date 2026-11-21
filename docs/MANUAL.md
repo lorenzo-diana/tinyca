@@ -98,7 +98,7 @@ the bug.
 | `max_tokens` | int | `512` | A reply cut off at this limit is detected (`finish_reason: length`) and **not** executed. On a *reasoning* model the budget must cover the thinking too, which dwarfs the answer: measured on Qwen3-4B-Thinking, a trivial question produced 8.6 KB of reasoning and no answer at all within 2048. Budget 8192+ for such models. |
 | `temperature` | double | `0.2` | Tuned for Qwen2.5-Coder: low, because this is code. **A reasoning model needs its own sampling.** Measured on Qwen3-4B-Thinking with this system prompt: at `0.2`/`0.9` it reasoned past 8192 tokens twice without ever leaving the thinking phase, so `content` came back empty and TinyCA aborted on two empty turns; at Qwen3's recommended `0.6`/`0.95` the same prompt produced 7659 bytes of reasoning and then a correct fenced command, in 1938 tokens. Keep one config file per model and select with `-c`. |
 | `top_p` | double | `0.9` | See `temperature`. |
-| `context_tokens` | int | `4096` | Must match the server's `-c`; TinyCA cannot discover it. Used for budget warnings and the hard abort. |
+| `context_tokens` | int | `4096` | Must match the server's `-c`; TinyCA cannot discover it (it speaks only POST, and no endpoint in the OpenAI-compatible surface reports it). Used for budget warnings, the hard abort, and the status bar's `Token X / Y`. |
 | `stream` | bool | `true` | SSE streaming. Presentation only: chunks are accumulated into one complete message before parsing. |
 
 ### `[protocol]`
@@ -174,7 +174,7 @@ In interactive mode the bottom terminal row carries a one-line bar, four fields
 separated by ` | `:
 
 ```
- waiting for LLM answer | Qwen3-4B-Thinking-2507 | Thinking supported: YES | Thinking showed: ON
+ waiting for LLM answer | Qwen3-4B-Thinking-2507 | Thinking supported: YES | Thinking showed: ON | Token 1192 / 4096
 ```
 
 - **Status** — one of `starting up`, `waiting for user input`,
@@ -191,6 +191,14 @@ separated by ` | `:
   the first token — leaves it at `?` rather than claiming `NO`.
 - **Thinking showed** — `ON`/`OFF`, tracking `agent.show_thinking` and
   `/toggle_show_thinking`.
+- **Token X / Y** — how much of the context window the conversation occupies.
+  `Y` is `llm.context_tokens`, and `X` is the **server's own count** for the
+  last turn (prompt + reply), which is roughly where the next request starts
+  from. When the server reports no counts, TinyCA's own estimate is shown with
+  a leading `~` (`Token ~717 / 4096`) rather than passed off as measured; `?`
+  means not known yet — before the first reply, or with `context_tokens`
+  unset. Three wire shapes are read: OpenAI's `usage`, llama.cpp's
+  `tokens_evaluated`/`tokens_predicted`, and its `timings` block.
 
 `YES`/`ON` are green and `NO`/`OFF` red (`appearance.status_yes` /
 `status_no`); the rest of the line uses `appearance.status`. The defaults are
@@ -532,7 +540,7 @@ Append-only; never rewritten or rotated.
 | `session_start` | `work_dir` this run used |
 | `user_task` | `text` of the task |
 | `request` | The exact request body sent to the server, including `messages[0]`, the system prompt |
-| `response` | `role`, `content`, `reasoning`, `tool_calls`, `tool_call_id`, `finish_reason`, `served_model` |
+| `response` | `role`, `content`, `reasoning`, `tool_calls`, `tool_call_id`, `finish_reason`, `served_model`, `prompt_tokens`, `completion_tokens` (`-1` when the server reported none) |
 | `tool_result` | `id`, `name`, `ok`, `content`, `command`, `executed` |
 | `skills_changed` | `note` announced to the model after a skill appeared |
 | `tier2_skill` | `name` requested and whether it was `found` |

@@ -158,6 +158,10 @@ std::string message_to_json(const Message &m)
     j["reasoning"] = m.reasoning;
     j["tool_call_id"] = m.tool_call_id;
     j["served_model"] = m.served_model;
+    // The server's own token counts for the turn, -1 when it reported none:
+    // the transcript is the only place to check what a session actually cost.
+    j["prompt_tokens"] = m.prompt_tokens;
+    j["completion_tokens"] = m.completion_tokens;
     // Why generation stopped. Without it a transcript cannot distinguish "the
     // model chose to stop" from "it hit max_tokens", which is the first
     // question asked of a turn that produced nothing useful.
@@ -435,6 +439,14 @@ std::vector<ToolResult> Agent::run_actions(const std::vector<Action> &actions)
     return results;
 }
 
+long estimate_context_tokens(const std::vector<Message> &history)
+{
+    size_t total_bytes = 0;
+    for (size_t i = 0; i < history.size(); ++i)
+        total_bytes += history[i].content.size() + history[i].reasoning.size();
+    return static_cast<long>(total_bytes / 4);
+}
+
 std::string Agent::run_task(std::vector<Message> &history, const std::string &user_task)
 {
     control_.reset();
@@ -461,10 +473,7 @@ std::string Agent::run_task(std::vector<Message> &history, const std::string &us
         // the safe direction. History is never auto-summarised: rewriting it
         // would invalidate llama-server's KV prefix and cost minutes, so
         // over-budget aborts the task instead.
-        size_t total_bytes = 0;
-        for (const auto &m : history)
-            total_bytes += m.content.size() + m.reasoning.size();
-        long estimated_tokens = static_cast<long>(total_bytes / 4);
+        const long estimated_tokens = estimate_context_tokens(history);
         if (estimated_tokens > config_.llm_context_tokens)
         {
             logger_.log(LogLevel::Error, "context budget exceeded");
