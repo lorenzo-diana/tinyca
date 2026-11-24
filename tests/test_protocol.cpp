@@ -279,8 +279,53 @@ void test_fenced_results_are_labelled_with_their_command()
     TINYCA_CHECK_EQ(messages[2].content, std::string("error: your reply was cut off"));
 }
 
+// The fenced protocol sends no `tools` array, so a structured tool call means
+// the model volunteered one. It used to be ignored, which left the turn looking
+// empty (content is null alongside tool_calls) and got the model told "your
+// last reply was empty" -- true of the text, useless about the cause.
+void test_a_volunteered_tool_call_is_reported_not_ignored()
+{
+    tinyca::FencedProtocol protocol;
+    tinyca::Message assistant;
+    assistant.role = "assistant";
+    assistant.content = ""; // exactly what a tool-calling server returns
+    tinyca::ToolCall call;
+    call.id = "call_1";
+    call.name = "web_search";
+    call.arguments = R"({"query":"x"})";
+    assistant.tool_calls.push_back(call);
+
+    std::vector<tinyca::Action> actions;
+    std::string err;
+    TINYCA_CHECK(protocol.parse(assistant, actions, err));
+    TINYCA_CHECK_EQ(actions.size(), static_cast<size_t>(1));
+    TINYCA_CHECK_EQ(actions[0].tool_name, std::string(tinyca::kParseErrorToolName));
+    TINYCA_CHECK_EQ(actions[0].id, std::string("call_1"));
+    // The message has to name both the mistake and the remedy.
+    TINYCA_CHECK(actions[0].command.find("```bash") != std::string::npos);
+    TINYCA_CHECK(actions[0].command.find("web_search") != std::string::npos);
+
+    // A fenced block alongside a tool call is still the thing that runs: the
+    // block is what this protocol asked for.
+    assistant.content = "```bash\nls\n```";
+    actions.clear();
+    TINYCA_CHECK(protocol.parse(assistant, actions, err));
+    TINYCA_CHECK_EQ(actions.size(), static_cast<size_t>(1));
+    TINYCA_CHECK_EQ(actions[0].tool_name, std::string("bash"));
+    TINYCA_CHECK_EQ(actions[0].command, std::string("ls"));
+
+    // Plain text with no tool call is a finished answer, not an error.
+    tinyca::Message answer;
+    answer.role = "assistant";
+    answer.content = "There are 4 files.";
+    actions.clear();
+    TINYCA_CHECK(protocol.parse(answer, actions, err));
+    TINYCA_CHECK_EQ(actions.size(), static_cast<size_t>(0));
+}
+
 void run_all_tests()
 {
+    TINYCA_RUN(test_a_volunteered_tool_call_is_reported_not_ignored);
     TINYCA_RUN(test_fenced_well_formed_single_action);
     TINYCA_RUN(test_fenced_no_action_is_task_complete);
     TINYCA_RUN(test_fenced_unterminated_block_consumed_by_stop_sequence);

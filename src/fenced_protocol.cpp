@@ -30,7 +30,27 @@ bool FencedProtocol::parse(const Message &assistant, std::vector<Action> &out, s
 
     size_t start = content.find("```bash");
     if (start == std::string::npos)
+    {
+        // A structured tool call with no fenced block: this protocol sends no
+        // `tools` array, so the model volunteered one. Ignoring it silently
+        // made the turn look EMPTY (content is usually null alongside
+        // tool_calls), and the model was then told "your last reply was
+        // empty" -- feedback that is true of the text and useless about the
+        // cause. Say what was wrong instead; the agent turns this into a
+        // failed tool result the model reads on its next turn.
+        if (!assistant.tool_calls.empty())
+        {
+            Action a;
+            a.id = assistant.tool_calls.front().id.empty() ? "fenced_0" : assistant.tool_calls.front().id;
+            a.tool_name = kParseErrorToolName;
+            a.command = "this endpoint takes no tool calls: put the command in a ```bash block instead (you "
+                        "called '" +
+                        assistant.tool_calls.front().name + "')";
+            out.push_back(a);
+            return true;
+        }
         return true; // no action -- caller treats content as the final answer
+    }
 
     size_t cmd_start = start + 7; // strlen("```bash")
     // Skip exactly one newline after the opening fence; a command on the same
