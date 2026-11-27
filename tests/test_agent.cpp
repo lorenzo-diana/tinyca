@@ -729,8 +729,67 @@ void test_served_model_is_recorded_and_mismatch_warned()
     control.stop();
 }
 
+// Cumulative traffic must count each token ONCE, which is the whole problem:
+// every request resends the history, so summing prompt_tokens would charge the
+// first turn again on every later turn.
+void test_token_totals_count_each_token_once()
+{
+    std::vector<tinyca::Message> history;
+    tinyca::Message system;
+    system.role = "system";
+    history.push_back(system);
+
+    // Turn 1: a 700-token prompt (system + task), 20 tokens back.
+    tinyca::Message a;
+    a.role = "assistant";
+    a.prompt_tokens = 700;
+    a.completion_tokens = 20;
+    history.push_back(a);
+    tinyca::TokenTotals t = tinyca::token_totals(history);
+    TINYCA_CHECK_EQ(t.sent, 700L);
+    TINYCA_CHECK_EQ(t.received, 20L);
+
+    // Turn 2: the prompt is now 750 -- the 720 already sent and answered, plus
+    // 30 new tokens of user task. Only the 30 are new.
+    tinyca::Message b;
+    b.role = "assistant";
+    b.prompt_tokens = 750;
+    b.completion_tokens = 11;
+    history.push_back(b);
+    t = tinyca::token_totals(history);
+    TINYCA_CHECK_EQ(t.sent, 730L); // 700 + 30, NOT 700 + 750
+    TINYCA_CHECK_EQ(t.received, 31L);
+
+    // A trimmed history (a shorter prompt than before) subtracts nothing:
+    // tokens already sent cannot be un-sent.
+    tinyca::Message c;
+    c.role = "assistant";
+    c.prompt_tokens = 100;
+    c.completion_tokens = 5;
+    history.push_back(c);
+    t = tinyca::token_totals(history);
+    TINYCA_CHECK_EQ(t.sent, 730L);
+    TINYCA_CHECK_EQ(t.received, 36L);
+
+    // A server that reports nothing contributes nothing -- an estimate here
+    // would be indistinguishable from a measurement.
+    tinyca::Message silent;
+    silent.role = "assistant";
+    history.push_back(silent);
+    t = tinyca::token_totals(history);
+    TINYCA_CHECK_EQ(t.sent, 730L);
+    TINYCA_CHECK_EQ(t.received, 36L);
+
+    // Nothing measured at all: zeroes, which the bar renders as "?".
+    std::vector<tinyca::Message> fresh;
+    fresh.push_back(system);
+    TINYCA_CHECK_EQ(tinyca::token_totals(fresh).sent, 0L);
+    TINYCA_CHECK_EQ(tinyca::token_totals(fresh).received, 0L);
+}
+
 void run_all_tests()
 {
+    TINYCA_RUN(test_token_totals_count_each_token_once);
     TINYCA_RUN(test_full_loop_end_to_end_against_mockllm);
     TINYCA_RUN(test_blocked_command_ls_semicolon_rm_is_rejected);
     TINYCA_RUN(test_five_megabyte_tool_output_is_truncated_in_history);

@@ -19,11 +19,21 @@ using namespace tinyca;
 Appearance marker_style()
 {
     Appearance a;
-    a.enabled = true;
     a.status = "<BAR>";
     a.status_yes = "<YES>";
     a.status_no = "<NO>";
     return a;
+}
+
+// Columns, not bytes: the traffic field's arrows are three bytes each, so a
+// byte count of a correctly padded bar comes out four too high.
+size_t columns(const std::string &text)
+{
+    size_t n = 0;
+    for (size_t i = 0; i < text.size(); ++i)
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80)
+            ++n;
+    return n;
 }
 
 bool contains(const std::string &haystack, const std::string &needle)
@@ -57,7 +67,7 @@ void test_renders_all_four_fields()
     info.tokens_used = 1234;
     info.tokens_limit = 4096;
 
-    const std::string bar = render_status_bar(info, marker_style(), 140);
+    const std::string bar = render_status_bar(info, marker_style(), 160);
     TINYCA_CHECK(contains(bar, "Token 1234 / 4096"));
     TINYCA_CHECK(contains(bar, "waiting for LLM answer"));
     TINYCA_CHECK(contains(bar, "Qwen3-4B-Thinking"));
@@ -72,14 +82,14 @@ void test_yes_and_on_are_styled_apart_from_no_and_off()
     info.model = "m";
     info.thinking_supported = Support::Yes;
     info.thinking_shown = true;
-    std::string bar = render_status_bar(info, marker_style(), 100);
+    std::string bar = render_status_bar(info, marker_style(), 160);
     TINYCA_CHECK(contains(bar, "<YES>YES"));
     TINYCA_CHECK(contains(bar, "<YES>ON"));
     TINYCA_CHECK(!contains(bar, "<NO>"));
 
     info.thinking_supported = Support::No;
     info.thinking_shown = false;
-    bar = render_status_bar(info, marker_style(), 100);
+    bar = render_status_bar(info, marker_style(), 160);
     TINYCA_CHECK(contains(bar, "<NO>NO"));
     TINYCA_CHECK(contains(bar, "<NO>OFF"));
     TINYCA_CHECK(!contains(bar, "<YES>"));
@@ -96,7 +106,7 @@ void test_unknown_thinking_support_is_not_guessed()
 {
     StatusInfo info;
     info.model = "m";
-    const std::string bar = render_status_bar(info, marker_style(), 100);
+    const std::string bar = render_status_bar(info, marker_style(), 160);
     TINYCA_CHECK(contains(bar, "Thinking supported: ?"));
     // "?" is neither good nor bad news, so it wears neither colour.
     TINYCA_CHECK(!contains(bar, "<YES>?"));
@@ -106,7 +116,7 @@ void test_unknown_thinking_support_is_not_guessed()
 void test_model_is_named_as_unknown_before_the_first_reply()
 {
     StatusInfo info;
-    TINYCA_CHECK(contains(render_status_bar(info, marker_style(), 100), "model unknown"));
+    TINYCA_CHECK(contains(render_status_bar(info, marker_style(), 160), "model unknown"));
 }
 
 // The bar is one line: if it does not fit it wraps, pushing the terminal's
@@ -121,23 +131,26 @@ void test_token_field_distinguishes_measured_from_estimated()
 
     info.tokens_used = 900; // reported by the server
     info.tokens_estimated = false;
-    TINYCA_CHECK(contains(render_status_bar(info, Appearance(), 140), "Token 900 / 4096"));
+    TINYCA_CHECK(contains(render_status_bar(info, Appearance(), 160), "Token 900 / 4096"));
 
     info.tokens_estimated = true; // TinyCA's own bytes/4 guess
-    TINYCA_CHECK(contains(render_status_bar(info, Appearance(), 140), "Token ~900 / 4096"));
+    TINYCA_CHECK(contains(render_status_bar(info, Appearance(), 160), "Token ~900 / 4096"));
 
     // Before the first turn, and with no context size configured.
     StatusInfo fresh;
     fresh.model = "m";
-    TINYCA_CHECK(contains(render_status_bar(fresh, Appearance(), 140), "Token ? / ?"));
+    TINYCA_CHECK(contains(render_status_bar(fresh, Appearance(), 160), "Token ? / ?"));
     fresh.tokens_limit = 4096;
-    TINYCA_CHECK(contains(render_status_bar(fresh, Appearance(), 140), "Token ? / 4096"));
+    TINYCA_CHECK(contains(render_status_bar(fresh, Appearance(), 160), "Token ? / 4096"));
 
-    // It is the LAST field, so the line ends with it.
-    const std::string plain = strip_escapes(render_status_bar(info, Appearance(), 140));
+    // Token X / Y is followed by exactly one field, the traffic counter, and
+    // nothing after that.
+    const std::string plain = strip_escapes(render_status_bar(info, Appearance(), 160));
     const size_t token_at = plain.find("Token");
     TINYCA_CHECK(token_at != std::string::npos);
-    TINYCA_CHECK(plain.find('|', token_at) == std::string::npos);
+    const size_t next_bar = plain.find('|', token_at);
+    TINYCA_CHECK(next_bar != std::string::npos);                       // the traffic field
+    TINYCA_CHECK(plain.find('|', next_bar + 1) == std::string::npos); // and nothing more
 
     // The same spelling at every width: a field that reads differently per
     // terminal is a field you cannot describe in the manual.
@@ -154,12 +167,12 @@ void test_width_is_never_exceeded()
     for (size_t width = 20; width <= 120; width += 7)
     {
         const std::string plain = strip_escapes(render_status_bar(info, Appearance(), width));
-        TINYCA_CHECK(plain.size() <= width);
+        TINYCA_CHECK(columns(plain) <= width);
     }
 
     // Wide enough for everything: full labels, and the model name is cut only
     // as far as it has to be.
-    const std::string wide = render_status_bar(info, Appearance(), 140);
+    const std::string wide = render_status_bar(info, Appearance(), 160);
     TINYCA_CHECK(contains(wide, "waiting for your approval"));
     TINYCA_CHECK(contains(wide, "Thinking supported: YES"));
     TINYCA_CHECK(contains(wide, "Thinking showed: OFF"));
@@ -169,14 +182,14 @@ void test_width_is_never_exceeded()
     TINYCA_CHECK(!contains(wide, "at-all"));
 
     // Narrow: the full labels would leave the model name unreadable, so the
-    // labels go terse instead and all five facts survive -- the model name
-    // paying for it, which is the documented trade.
+    // labels go terse instead -- the model name paying for the rest, which is
+    // the documented trade. (Which FIELDS survive at which width is
+    // test_narrow_terminals_drop_whole_fields_in_order.)
     const std::string narrow = render_status_bar(info, Appearance(), 80);
     TINYCA_CHECK(contains(narrow, "waiting for your approval"));
     TINYCA_CHECK(contains(narrow, "Think: YES"));
     TINYCA_CHECK(contains(narrow, "Show: OFF"));
-    TINYCA_CHECK(contains(narrow, "Token ? / ?")); // one spelling at every width
-    TINYCA_CHECK(contains(narrow, "a-very-lon~")); // what is left of the model name
+    TINYCA_CHECK(contains(narrow, "~"));                      // the name was cut
     TINYCA_CHECK(!contains(narrow, "Thinking supported"));
 
     // Narrower than even the terse fixed text: the status still leads the
@@ -184,11 +197,56 @@ void test_width_is_never_exceeded()
     TINYCA_CHECK(contains(render_status_bar(info, Appearance(), 40), "waiting for your approval"));
 }
 
+// A narrow terminal gives up a WHOLE field, never half of one: slicing the
+// fixed text mid-number ("| Token 702 / 163") is worse than not showing it.
+// The order of what survives is status, thinking, context usage, traffic.
+void test_narrow_terminals_drop_whole_fields_in_order()
+{
+    StatusInfo info;
+    info.status = AgentStatus::AwaitingApproval; // the longest status
+    info.model = "a-very-long-model-name-that-will-not-fit";
+    info.thinking_supported = Support::Yes;
+    info.tokens_used = 702;
+    info.tokens_limit = 16384;
+    info.tokens_sent = 1183;
+    info.tokens_received = 42;
+
+    // Wide: everything, with the full labels.
+    const std::string wide = render_status_bar(info, Appearance(), 170);
+    TINYCA_CHECK(contains(wide, "Thinking supported: YES"));
+    TINYCA_CHECK(contains(wide, "Token 702 / 16384"));
+    TINYCA_CHECK(contains(wide, "1183"));
+    TINYCA_CHECK(contains(wide, "42"));
+
+    // Narrower: terse labels, both numeric fields still there.
+    const std::string medium = render_status_bar(info, Appearance(), 100);
+    TINYCA_CHECK(contains(medium, "Think: YES"));
+    TINYCA_CHECK(contains(medium, "Token 702 / 16384"));
+    TINYCA_CHECK(contains(medium, "1183"));
+
+    // Narrower still: the traffic counter goes, whole. What remains must not
+    // contain a sliced field.
+    const std::string narrow = render_status_bar(info, Appearance(), 80);
+    TINYCA_CHECK(contains(narrow, "Token 702 / 16384"));
+    TINYCA_CHECK(!contains(narrow, "1183"));
+    TINYCA_CHECK(columns(narrow) == 80);
+
+    // Narrower than that: the context field goes too, and the status survives.
+    const std::string tiny = render_status_bar(info, Appearance(), 60);
+    TINYCA_CHECK(contains(tiny, "waiting for your approval"));
+    TINYCA_CHECK(!contains(tiny, "Token"));
+    TINYCA_CHECK(columns(tiny) == 60);
+
+    // At every width, the line is exactly the width: no wrap, no short band.
+    for (size_t w = 30; w <= 200; w += 1)
+        TINYCA_CHECK(columns(strip_escapes(render_status_bar(info, Appearance(), w))) == w);
+}
+
 void test_background_spans_the_whole_width()
 {
     StatusInfo info;
     info.model = "m";
-    const std::string plain = strip_escapes(render_status_bar(info, marker_style(), 100));
+    const std::string plain = strip_escapes(render_status_bar(info, marker_style(), 160));
     // Markers are not escapes, so discount them before measuring the padding.
     std::string without_markers = plain;
     const char *markers[] = {"<BAR>", "<YES>", "<NO>"};
@@ -198,7 +256,7 @@ void test_background_spans_the_whole_width()
         while ((at = without_markers.find(markers[m])) != std::string::npos)
             without_markers.erase(at, std::string(markers[m]).size());
     }
-    TINYCA_CHECK_EQ(without_markers.size(), static_cast<size_t>(100));
+    TINYCA_CHECK_EQ(columns(without_markers), static_cast<size_t>(160));
 }
 
 // The terminal protocol. These three sequences caused the only serious defect
@@ -261,7 +319,7 @@ void test_model_name_from_the_server_is_sanitised()
     TINYCA_CHECK(contains(bar, "evilmodelsecond line"));
 
     // And the bar is still exactly one line of `width` columns afterwards.
-    TINYCA_CHECK_EQ(strip_escapes(render_status_bar(info, Appearance(), 200)).size(), static_cast<size_t>(200));
+    TINYCA_CHECK_EQ(columns(strip_escapes(render_status_bar(info, Appearance(), 200))), static_cast<size_t>(200));
 }
 
 // ---- The StatusBar object itself (T2) -------------------------------------
@@ -374,6 +432,7 @@ void run_all_tests()
     TINYCA_RUN(test_model_name_from_the_server_is_sanitised);
     TINYCA_RUN(test_token_field_distinguishes_measured_from_estimated);
     TINYCA_RUN(test_width_is_never_exceeded);
+    TINYCA_RUN(test_narrow_terminals_drop_whole_fields_in_order);
     TINYCA_RUN(test_background_spans_the_whole_width);
     TINYCA_RUN(test_enable_leaves_the_cursor_inside_the_region);
     TINYCA_RUN(test_draw_restores_the_text_cursor);

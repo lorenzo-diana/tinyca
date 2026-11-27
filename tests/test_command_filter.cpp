@@ -55,7 +55,9 @@ void test_whitelist_rejects_ls_semicolon_rm()
     CommandFilter f(FilterMode::Whitelist, default_whitelist(), {}, false, {});
     auto r = f.check("ls; rm -rf /");
     TINYCA_CHECK(!r.allowed);
-    TINYCA_CHECK_EQ(r.offending_token, std::string("rm"));
+    // The reason names the offending program: it is what reaches the user's
+    // prompt and the model's next turn.
+    TINYCA_CHECK_EQ(r.reason, std::string("'rm' is not in the whitelist"));
 }
 
 void test_whitelist_allows_known_commands_and_pipes()
@@ -71,7 +73,7 @@ void test_whitelist_rejects_unknown_head_token()
     CommandFilter f(FilterMode::Whitelist, default_whitelist(), {}, false, {});
     auto r = f.check("curl http://example.com");
     TINYCA_CHECK(!r.allowed);
-    TINYCA_CHECK_EQ(r.offending_token, std::string("curl"));
+    TINYCA_CHECK_EQ(r.reason, std::string("'curl' is not in the whitelist"));
 }
 
 void test_whitelist_strips_leading_var_assignments()
@@ -95,7 +97,7 @@ void test_blacklist_catches_second_segment()
     CommandFilter f(FilterMode::Blacklist, {}, default_blacklist(), false, {});
     auto r = f.check("ls && rm -rf /");
     TINYCA_CHECK(!r.allowed);
-    TINYCA_CHECK_EQ(r.offending_token, std::string("rm"));
+    TINYCA_CHECK_EQ(r.reason, std::string("'rm' is on the blacklist"));
 }
 
 // ---- none mode ----

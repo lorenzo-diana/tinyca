@@ -21,8 +21,6 @@ namespace tinyca
 // Attributes: bold, dim, underline. An empty spec means unstyled.
 struct Appearance
 {
-    bool enabled = false;
-
     std::string user_input;
     std::string think;
     std::string assistant;

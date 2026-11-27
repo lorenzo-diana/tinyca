@@ -256,158 +256,130 @@ bool apply_key(Config &out, const std::string &key, const std::string &value, st
     return false;
 }
 
+// What the command line asked for: the flag's long name mapped to its value
+// (empty for a flag that takes no argument), plus the positional task.
+//
+// A map rather than a field per flag: with a field each, every new flag had to
+// be added in FOUR places that must agree -- the long_opts row, a has_/value
+// pair here, a switch case, and the apply below. The table in kCliFlags is now
+// the single list, and three of those four places read it.
 struct CliOverrides
 {
-    bool has_config_path = false;
-    std::string config_path;
-    bool has_prompt = false;
-    std::string prompt;
-    bool has_model = false;
-    std::string model;
-    bool has_url = false;
-    std::string url;
-    bool has_protocol = false;
-    std::string protocol;
-    bool has_no_confirm = false;
-    bool has_dry_run = false;
-    bool has_verbose = false;
-    bool has_help = false;
-    bool has_version = false;
-    bool no_replay = false;
-    bool has_on_prompt_change = false;
-    std::string on_prompt_change;
-    bool has_on_work_dir_change = false;
-    std::string on_work_dir_change;
-    bool has_work_dir = false;
-    std::string work_dir;
-    bool has_session = false;
-    std::string session;
-    bool has_list_sessions = false;
-    bool has_rename_to = false;
-    std::string rename_to;
-    bool has_positional_task = false;
+    std::map<std::string, std::string> given;
     std::string positional_task;
+
+    bool has(const char *name) const
+    {
+        return given.find(name) != given.end();
+    }
+    const std::string &value(const char *name) const
+    {
+        static const std::string kEmpty;
+        std::map<std::string, std::string>::const_iterator at = given.find(name);
+        return at == given.end() ? kEmpty : at->second;
+    }
 };
 
-enum
+// One row per flag. `str_target`/`bool_target` is where a value lands; exactly
+// one is set, or neither for the four flags whose effect is not a single
+// assignment (see load_config). `literal` makes a no-argument flag assign a
+// fixed string; `choices` validates an argument the same way the INI tables do.
+struct CliFlag
 {
-    OPT_PROTOCOL = 1001,
-    OPT_NO_CONFIRM = 1002,
-    OPT_DRY_RUN = 1003,
-    OPT_VERSION = 1004,
-    OPT_HELP = 1005,
-    OPT_NO_REPLAY = 1006,
-    OPT_ON_PROMPT_CHANGE = 1007,
-    OPT_ON_WORK_DIR_CHANGE = 1008,
-    OPT_SESSION = 1009,
-    OPT_LIST_SESSIONS = 1010,
-    OPT_RENAME_TO = 1011,
-    OPT_WORK_DIR = 1012
+    const char *name; // long form, without "--"
+    char letter;      // short form, 0 when there is none
+    bool takes_argument;
+    std::string Config::*str_target;
+    bool Config::*bool_target;
+    const char *literal; // with str_target and !takes_argument
+    const char *choices; // comma-separated; empty = anything
 };
+
+const CliFlag kCliFlags[] = {
+    // name                short  arg    string target                     bool target                    literal
+    // choices
+    {"config", 'c', true, nullptr, nullptr, nullptr, ""},
+    {"prompt", 'p', true, nullptr, nullptr, nullptr, ""},
+    {"on-prompt-change", 0, true, nullptr, nullptr, nullptr, "ask,update,quit"},
+    {"on-work-dir-change", 0, true, nullptr, nullptr, nullptr, "ask,continue,quit"},
+    {"model", 'm', true, &Config::llm_model_id, nullptr, nullptr, ""},
+    {"url", 'u', true, &Config::llm_base_url, nullptr, nullptr, ""},
+    {"protocol", 0, true, &Config::protocol_tool_protocol, nullptr, nullptr, "fenced,hermes"},
+    {"work-dir", 0, true, &Config::agent_work_dir, nullptr, nullptr, ""},
+    {"session", 0, true, &Config::cli_session_name, nullptr, nullptr, ""},
+    {"rename-to", 0, true, &Config::cli_rename_to, nullptr, nullptr, ""},
+    {"no-confirm", 0, false, &Config::tools_confirm_mode, nullptr, "never", ""},
+    {"verbose", 'v', false, &Config::agent_log_level, nullptr, "debug", ""},
+    {"dry-run", 0, false, nullptr, &Config::cli_dry_run, nullptr, ""},
+    {"version", 0, false, nullptr, &Config::cli_version_requested, nullptr, ""},
+    {"help", 0, false, nullptr, &Config::cli_help_requested, nullptr, ""},
+    {"no-replay", 0, false, nullptr, &Config::cli_no_replay, nullptr, ""},
+    {"list-sessions", 0, false, nullptr, &Config::cli_list_sessions, nullptr, ""},
+};
+
+const size_t kCliFlagCount = sizeof(kCliFlags) / sizeof(kCliFlags[0]);
 
 CliOverrides parse_cli(int argc, char **argv, std::vector<std::string> &warnings)
 {
     CliOverrides o;
-    static const struct option long_opts[] = {
-        {"config", required_argument, nullptr, 'c'},
-        {"prompt", required_argument, nullptr, 'p'},
-        {"model", required_argument, nullptr, 'm'},
-        {"url", required_argument, nullptr, 'u'},
-        {"protocol", required_argument, nullptr, OPT_PROTOCOL},
-        {"no-confirm", no_argument, nullptr, OPT_NO_CONFIRM},
-        {"dry-run", no_argument, nullptr, OPT_DRY_RUN},
-        {"verbose", no_argument, nullptr, 'v'},
-        {"version", no_argument, nullptr, OPT_VERSION},
-        {"help", no_argument, nullptr, OPT_HELP},
-        {"no-replay", no_argument, nullptr, OPT_NO_REPLAY},
-        {"on-prompt-change", required_argument, nullptr, OPT_ON_PROMPT_CHANGE},
-        {"on-work-dir-change", required_argument, nullptr, OPT_ON_WORK_DIR_CHANGE},
-        {"work-dir", required_argument, nullptr, OPT_WORK_DIR},
-        {"session", required_argument, nullptr, OPT_SESSION},
-        {"list-sessions", no_argument, nullptr, OPT_LIST_SESSIONS},
-        {"rename-to", required_argument, nullptr, OPT_RENAME_TO},
-        {nullptr, 0, nullptr, 0}};
+
+    // long_opts and the short-option string are BUILT from kCliFlags, so a new
+    // flag is one table row rather than four edits that have to agree. The
+    // option value is the row's index offset past the ASCII range, which is
+    // what maps getopt's answer back to the row.
+    std::vector<struct option> long_opts;
+    std::string short_opts;
+    for (size_t i = 0; i < kCliFlagCount; ++i)
+    {
+        struct option entry;
+        entry.name = kCliFlags[i].name;
+        entry.has_arg = kCliFlags[i].takes_argument ? required_argument : no_argument;
+        entry.flag = nullptr;
+        entry.val = static_cast<int>(i) + 256;
+        long_opts.push_back(entry);
+        if (kCliFlags[i].letter != 0)
+        {
+            short_opts += kCliFlags[i].letter;
+            if (kCliFlags[i].takes_argument)
+                short_opts += ':';
+        }
+    }
+    struct option terminator;
+    terminator.name = nullptr;
+    terminator.has_arg = 0;
+    terminator.flag = nullptr;
+    terminator.val = 0;
+    long_opts.push_back(terminator);
 
     optind = 1; // reset getopt's global state -- load_config may be called repeatedly in tests
     opterr = 0;
     int c;
-    while ((c = getopt_long(argc, argv, "c:p:m:u:v", long_opts, nullptr)) != -1)
+    while ((c = getopt_long(argc, argv, short_opts.c_str(), &long_opts[0], nullptr)) != -1)
     {
-        switch (c)
+        const CliFlag *flag = nullptr;
+        if (c >= 256 && static_cast<size_t>(c - 256) < kCliFlagCount)
         {
-        case 'c':
-            o.has_config_path = true;
-            o.config_path = optarg;
-            break;
-        case 'p':
-            o.has_prompt = true;
-            o.prompt = optarg;
-            break;
-        case 'm':
-            o.has_model = true;
-            o.model = optarg;
-            break;
-        case 'u':
-            o.has_url = true;
-            o.url = optarg;
-            break;
-        case OPT_PROTOCOL:
-            o.has_protocol = true;
-            o.protocol = optarg;
-            break;
-        case OPT_NO_CONFIRM:
-            o.has_no_confirm = true;
-            break;
-        case OPT_DRY_RUN:
-            o.has_dry_run = true;
-            break;
-        case 'v':
-            o.has_verbose = true;
-            break;
-        case OPT_VERSION:
-            o.has_version = true;
-            break;
-        case OPT_HELP:
-            o.has_help = true;
-            break;
-        case OPT_NO_REPLAY:
-            o.no_replay = true;
-            break;
-        case OPT_ON_PROMPT_CHANGE:
-            o.has_on_prompt_change = true;
-            o.on_prompt_change = optarg;
-            break;
-        case OPT_ON_WORK_DIR_CHANGE:
-            o.has_on_work_dir_change = true;
-            o.on_work_dir_change = optarg;
-            break;
-        case OPT_WORK_DIR:
-            o.has_work_dir = true;
-            o.work_dir = optarg;
-            break;
-        case OPT_SESSION:
-            o.has_session = true;
-            o.session = optarg;
-            break;
-        case OPT_LIST_SESSIONS:
-            o.has_list_sessions = true;
-            break;
-        case OPT_RENAME_TO:
-            o.has_rename_to = true;
-            o.rename_to = optarg;
-            break;
-        case '?':
-        default:
-            warnings.push_back(std::string("unrecognized CLI option near index ") + std::to_string(optind));
-            break;
+            flag = &kCliFlags[c - 256];
         }
+        else
+        {
+            for (size_t i = 0; i < kCliFlagCount; ++i)
+                if (kCliFlags[i].letter != 0 && kCliFlags[i].letter == c)
+                    flag = &kCliFlags[i];
+        }
+        if (flag == nullptr)
+        {
+            warnings.push_back(std::string("unrecognized CLI option near index ") + std::to_string(optind));
+            continue;
+        }
+        o.given[flag->name] = flag->takes_argument ? std::string(optarg) : std::string();
     }
 
     // SPEC.md §12's positional [task]: everything left after the options is
     // joined with single spaces into one task string. -p/--prompt wins (and
     // implies oneshot); a bare positional task leaves `mode` as configured,
     // i.e. "run this, then stay interactive".
-    if (!o.has_prompt && optind < argc)
+    if (!o.has("prompt") && optind < argc)
     {
         std::string task;
         for (int i = optind; i < argc; ++i)
@@ -416,11 +388,7 @@ CliOverrides parse_cli(int argc, char **argv, std::vector<std::string> &warnings
                 task += " ";
             task += argv[i];
         }
-        if (!task.empty())
-        {
-            o.has_positional_task = true;
-            o.positional_task = task;
-        }
+        o.positional_task = task; // empty stays empty: nothing was given
     }
     return o;
 }
@@ -436,8 +404,9 @@ ConfigLoadResult load_config(int argc, char **argv, Config &out)
     for (const auto &w : cli_warnings)
         result.warnings.push_back(w);
 
-    if (cli.has_config_path)
-        out.cli_config_path = cli.config_path;
+    // Applied before the INI is read, because it says WHICH file to read.
+    if (cli.has("config"))
+        out.cli_config_path = cli.value("config");
 
     std::map<std::string, std::string> kv;
     bool file_found = false;
@@ -465,71 +434,80 @@ ConfigLoadResult load_config(int argc, char **argv, Config &out)
     // (SPEC.md §12.3), so existing configs and tests keep their own file.
     out.cli_transcript_path_explicit = kv.find("agent.transcript_log_path") != kv.end();
 
-    // CLI overrides last -- CLI > file > default.
-    if (cli.has_model)
-        out.llm_model_id = cli.model;
-    if (cli.has_url)
-        out.llm_base_url = cli.url;
-    if (cli.has_protocol)
+    // CLI overrides last -- CLI > file > default. The table carries where each
+    // flag's value lands, so this loop is the whole apply step for every flag
+    // whose effect IS an assignment; the four that do more follow it.
+    for (size_t i = 0; i < kCliFlagCount; ++i)
     {
-        if (is_one_of(cli.protocol, {"fenced", "hermes"}))
-            out.protocol_tool_protocol = cli.protocol;
+        const CliFlag &flag = kCliFlags[i];
+        if (!cli.has(flag.name) || (flag.str_target == nullptr && flag.bool_target == nullptr))
+            continue;
+        if (flag.bool_target != nullptr)
+        {
+            out.*(flag.bool_target) = true;
+            continue;
+        }
+        if (!flag.takes_argument)
+        {
+            out.*(flag.str_target) = flag.literal;
+            continue;
+        }
+        const std::string &given = cli.value(flag.name);
+        const std::vector<std::string> choices = split(flag.choices, ',');
+        if (flag.choices[0] == '\0' || is_one_of(given, choices))
+            out.*(flag.str_target) = given;
         else
-            result.warnings.push_back("--protocol: invalid value '" + cli.protocol + "'");
+            result.warnings.push_back(std::string("--") + flag.name + ": invalid value '" + given + "'");
     }
-    if (cli.has_no_confirm)
-        out.tools_confirm_mode = "never";
-    if (cli.has_dry_run)
-        out.cli_dry_run = true;
-    if (cli.has_verbose)
-        out.agent_log_level = "debug";
-    if (cli.has_prompt)
+
+    // The four whose effect is not a single assignment.
+    //
+    // -p/--prompt also forces oneshot mode; a bare positional task
+    // deliberately does not (SPEC.md §12's "[task]" means "run this, then stay
+    // interactive").
+    if (cli.has("prompt"))
     {
-        out.cli_task_prompt = cli.prompt;
+        out.cli_task_prompt = cli.value("prompt");
         out.agent_mode = "oneshot";
     }
-    else if (cli.has_positional_task)
+    else if (!cli.positional_task.empty())
     {
-        out.cli_task_prompt = cli.positional_task; // mode untouched: §12's "[task]"
+        out.cli_task_prompt = cli.positional_task;
     }
-    out.cli_help_requested = cli.has_help;
-    out.cli_version_requested = cli.has_version;
-    if (cli.has_session)
-        out.cli_session_name = cli.session;
-    out.cli_list_sessions = cli.has_list_sessions;
-    if (cli.has_rename_to)
-        out.cli_rename_to = cli.rename_to;
-    out.cli_no_replay = cli.no_replay;
-    if (cli.has_work_dir)
-        out.agent_work_dir = cli.work_dir;
-    if (cli.has_on_work_dir_change)
+    // The two session policies name the value they fall back to, which the
+    // generic message cannot do -- and that value is the one a reader needs in
+    // order to know what the run will actually do.
+    if (cli.has("on-work-dir-change"))
     {
-        if (is_one_of(cli.on_work_dir_change, {"ask", "continue", "quit"}))
-            out.cli_on_work_dir_change = cli.on_work_dir_change;
+        const std::string &given = cli.value("on-work-dir-change");
+        if (is_one_of(given, {"ask", "continue", "quit"}))
+            out.cli_on_work_dir_change = given;
         else
             result.warnings.push_back(
-                "--on-work-dir-change: invalid value '" + cli.on_work_dir_change +
+                "--on-work-dir-change: invalid value '" + given +
                 "' (ask|continue|quit); falling back to agent.on_work_dir_change = " + out.agent_on_work_dir_change);
     }
-    if (cli.has_on_prompt_change)
+    if (cli.has("on-prompt-change"))
     {
-        if (is_one_of(cli.on_prompt_change, {"ask", "update", "quit"}))
-            out.cli_on_prompt_change = cli.on_prompt_change;
+        const std::string &given = cli.value("on-prompt-change");
+        if (is_one_of(given, {"ask", "update", "quit"}))
+            out.cli_on_prompt_change = given;
         else
             result.warnings.push_back(
-                "--on-prompt-change: invalid value '" + cli.on_prompt_change +
+                "--on-prompt-change: invalid value '" + given +
                 "' (ask|update|quit); falling back to agent.on_prompt_change = " + out.agent_on_prompt_change);
     }
+
     // Both policies, and --no-replay, only mean anything when attaching to an
     // EXISTING session. Accepted and then silently discarded reads as if the
     // run had honoured them.
     if (out.cli_session_name.empty())
     {
-        if (cli.has_on_prompt_change)
+        if (cli.has("on-prompt-change"))
             result.warnings.push_back("--on-prompt-change has no effect without --session; ignoring it");
-        if (cli.has_on_work_dir_change)
+        if (cli.has("on-work-dir-change"))
             result.warnings.push_back("--on-work-dir-change has no effect without --session; ignoring it");
-        if (cli.no_replay)
+        if (cli.has("no-replay"))
             result.warnings.push_back("--no-replay has no effect without --session; ignoring it");
     }
 

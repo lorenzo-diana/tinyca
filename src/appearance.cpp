@@ -141,15 +141,20 @@ std::string ansi_from_spec(const std::string &spec, bool &has_background, std::s
 Appearance resolve_appearance(const Config &config, bool stdout_is_tty, std::vector<std::string> &warnings)
 {
     Appearance a;
+    // A local, not a field: whether colour is on is answered by the elements
+    // themselves. With it off every one of them stays empty, so each call site
+    // writes plain text without asking -- a field saying the same thing would
+    // be a second source of truth that nothing reads.
+    bool enabled;
     if (config.agent_color_output == "always")
-        a.enabled = true;
+        enabled = true;
     else if (config.agent_color_output == "never")
-        a.enabled = false;
+        enabled = false;
     else
-        a.enabled = stdout_is_tty;
+        enabled = stdout_is_tty;
 
-    if (!a.enabled)
-        return a; // every element stays empty, so every call site writes plain text
+    if (!enabled)
+        return a;
 
     bool ignored = false;
     a.user_input = resolve_one(config.appearance_user_input, ignored, warnings, "user_input");

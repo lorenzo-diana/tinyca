@@ -23,6 +23,29 @@ namespace tinyca
 // The agent loop (SPEC.md §9). Owns none of its dependencies -- all injected
 // by reference, so tests can swap in a mock transport (mockllm) without
 // touching this class, and the real CLI (D6.5) owns construction/lifetime.
+// Cumulative traffic for a conversation, counting every token ONCE.
+//
+// The wire does not work that way: each request resends the whole history, so
+// summing `prompt_tokens` would count the first turn's tokens again on every
+// later turn. What is actually new in turn N's prompt is whatever was added
+// since turn N-1 was sent and answered:
+//
+//     new input(N) = prompt(N) - (prompt(N-1) + completion(N-1))
+//
+// For the first turn that is the whole prompt (system prompt + the task).
+// Received needs no such correction: a completion is generated once.
+//
+// Turns the server reported no counts for contribute nothing -- an estimate
+// here would be indistinguishable from a measurement, and these are totals
+// someone may quote.
+struct TokenTotals
+{
+    long sent = 0;     // distinct input tokens ever sent
+    long received = 0; // tokens the model generated
+};
+
+TokenTotals token_totals(const std::vector<Message> &history);
+
 // A tokenizer-free estimate of what `history` occupies: bytes/4, which errs
 // high for code -- the safe direction for a budget check. Exposed because the
 // status bar needs the same number when the server reports none, and two
@@ -103,6 +126,10 @@ class Agent
 
   private:
     std::vector<std::pair<std::string, std::string>> request_headers() const;
+    // True when the response is unusable, with `err` set: the transport never
+    // connected, or the server answered 4xx/5xx. Shared so both request paths
+    // word the same failure the same way.
+    static bool request_failed(const HttpResponse &resp, std::string &err);
     bool run_blocking_request(const std::string &request_body, Message &out, std::string &err);
     bool run_streaming_request(const std::string &request_body, Message &out, std::string &err);
     std::vector<ToolResult> run_actions(const std::vector<Action> &actions);

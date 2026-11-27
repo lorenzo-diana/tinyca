@@ -17,7 +17,6 @@ enum class FilterMode
 struct FilterResult
 {
     bool allowed = true;
-    std::string offending_token; // set when allowed == false
     // Set when the command is allowed but the operator asked to confirm this
     // particular program before every run (SPEC.md §8.1). `confirm_token` is
     // the program that triggered it, so the prompt can say WHY it is asking

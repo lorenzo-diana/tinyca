@@ -92,19 +92,20 @@ void test_resolve_honours_the_on_off_switch()
     // never: every element empty, whatever the TTY says.
     cfg.agent_color_output = "never";
     Appearance off = resolve_appearance(cfg, true, warnings);
-    TINYCA_CHECK(!off.enabled);
+    // Colour being off IS every element being empty: there is no flag to
+    // consult, which is what keeps the call sites free of conditionals.
     TINYCA_CHECK(off.assistant.empty() && off.confirm.empty() && off.action.empty());
+    TINYCA_CHECK(off.status.empty() && off.user_input.empty() && off.warning.empty());
 
     // always: styled even when piped, which is what a capture wants.
     cfg.agent_color_output = "always";
     Appearance on = resolve_appearance(cfg, false, warnings);
-    TINYCA_CHECK(on.enabled);
     TINYCA_CHECK(!on.assistant.empty());
 
     // auto: follows the terminal.
     cfg.agent_color_output = "auto";
-    TINYCA_CHECK(!resolve_appearance(cfg, false, warnings).enabled);
-    TINYCA_CHECK(resolve_appearance(cfg, true, warnings).enabled);
+    TINYCA_CHECK(resolve_appearance(cfg, false, warnings).assistant.empty());
+    TINYCA_CHECK(!resolve_appearance(cfg, true, warnings).assistant.empty());
     TINYCA_CHECK(warnings.empty()); // the shipped defaults all parse
 }
 

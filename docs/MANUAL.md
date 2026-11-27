@@ -174,7 +174,7 @@ In interactive mode the bottom terminal row carries a one-line bar, four fields
 separated by ` | `:
 
 ```
- waiting for LLM answer | Qwen3-4B-Thinking-2507 | Thinking supported: YES | Thinking showed: ON | Token 1192 / 4096
+ waiting for LLM answer | Qwen3-4B-Instruct | Thinking supported: YES | Thinking showed: ON | Token 722 / 16384 | ↑ 717 - ↓ 5
 ```
 
 - **Status** — one of `starting up`, `waiting for user input`,
@@ -199,6 +199,20 @@ separated by ` | `:
   means not known yet — before the first reply, or with `context_tokens`
   unset. Three wire shapes are read: OpenAI's `usage`, llama.cpp's
   `tokens_evaluated`/`tokens_predicted`, and its `timings` block.
+- **↑ sent − ↓ received** — cumulative traffic for the conversation, with each
+  token counted **once**. Every request resends the whole history, so summing
+  the prompts would charge the first turn again on every later turn; what
+  counts as new in turn N is `prompt(N) − (prompt(N−1) + completion(N−1))`,
+  and the first turn's whole prompt. Received needs no correction — a
+  completion is generated once. Turns the server reported no counts for add
+  nothing, and `?` means nothing has been measured yet. The totals survive a
+  restore, with or without `--no-replay`.
+
+On a narrow terminal the bar gives up a **whole field** rather than half of
+one: the traffic counter goes first, then the context field, then the thinking
+labels shorten — the status is the last thing to go. Which fields fit is
+decided from the longest status text, so they do not appear and disappear as
+the status changes.
 
 `YES`/`ON` are green and `NO`/`OFF` red (`appearance.status_yes` /
 `status_no`); the rest of the line uses `appearance.status`. The defaults are

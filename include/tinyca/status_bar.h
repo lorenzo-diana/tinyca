@@ -71,6 +71,11 @@ struct StatusInfo
     int tokens_used = -1;
     bool tokens_estimated = false;
     int tokens_limit = 0;
+    // Cumulative traffic for the conversation, each token counted once (see
+    // token_totals in agent.h): up is what was sent, down is what came back.
+    // -1 means "no server has reported counts yet", which renders as "?".
+    long tokens_sent = -1;
+    long tokens_received = -1;
 };
 
 // The bar as a single line of text with styling applied, padded to `width` so
@@ -129,6 +134,7 @@ class StatusBar
     void set_thinking_supported(Support supported);
     void set_thinking_shown(bool shown);
     void set_tokens(int used, bool estimated, int limit);
+    void set_traffic(long sent, long received);
 
     void draw();
     void disable();

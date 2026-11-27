@@ -214,7 +214,6 @@ void test_untouched_and_malformed_options_leave_the_default_alone()
 void test_restored_conversation_shows_the_turns_in_their_own_colours()
 {
     tinyca::Appearance style;
-    style.enabled = true;
     style.user_input = "<U>";
     style.assistant = "<A>";
 
@@ -304,6 +303,37 @@ void test_restored_conversation_of_a_fresh_session_is_empty()
     TINYCA_CHECK_EQ(render_restored_conversation(history, style), std::string(""));
 }
 
+// The cumulative counters have to survive a restore, so a `response` entry's
+// token counts are replayed with it. Without this a resumed conversation
+// started again from zero and under-reported what it had cost.
+void test_response_token_counts_are_restored()
+{
+    const std::string path = "build/tests/resume_tokens.jsonl";
+    {
+        std::ofstream f(path, std::ios::trunc);
+        f << R"({"ts":1,"kind":"user_task","payload":{"text":"hi"}})" << "\n";
+        f << R"({"ts":2,"kind":"response","payload":{"content":"a","role":"assistant","prompt_tokens":700,)"
+             R"("completion_tokens":20}})"
+          << "\n";
+        f << R"({"ts":3,"kind":"response","payload":{"content":"b","role":"assistant","prompt_tokens":750,)"
+             R"("completion_tokens":11}})"
+          << "\n";
+        // An older transcript, written before the counts existed.
+        f << R"({"ts":4,"kind":"response","payload":{"content":"c","role":"assistant"}})" << "\n";
+    }
+    ResumedSession session;
+    std::string err;
+    TINYCA_CHECK(load_session(path, session, err));
+    TINYCA_CHECK_EQ(session.history.size(), static_cast<size_t>(4));
+    TINYCA_CHECK_EQ(session.history[1].prompt_tokens, 700);
+    TINYCA_CHECK_EQ(session.history[1].completion_tokens, 20);
+    TINYCA_CHECK_EQ(session.history[2].prompt_tokens, 750);
+    // Absent counts stay absent rather than becoming a measured zero.
+    TINYCA_CHECK_EQ(session.history[3].prompt_tokens, -1);
+    TINYCA_CHECK_EQ(session.history[3].completion_tokens, -1);
+    std::remove(path.c_str());
+}
+
 void run_all_tests()
 {
     TINYCA_RUN(test_missing_file_is_reported_not_crashed);
@@ -313,6 +343,7 @@ void run_all_tests()
     TINYCA_RUN(test_stored_system_prompt_is_recovered_from_the_first_request);
     TINYCA_RUN(test_transcript_without_a_system_prompt);
     TINYCA_RUN(test_describe_prompt_difference);
+    TINYCA_RUN(test_response_token_counts_are_restored);
     TINYCA_RUN(test_option_changes_are_recovered_and_the_latest_one_wins);
     TINYCA_RUN(test_untouched_and_malformed_options_leave_the_default_alone);
     TINYCA_RUN(test_restored_conversation_shows_the_turns_in_their_own_colours);

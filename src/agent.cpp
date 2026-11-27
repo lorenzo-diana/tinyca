@@ -1,6 +1,8 @@
 // BSD 3-Clause License — see LICENSE at the repository root.
 #include "tinyca/agent.h"
 
+#include "tinyca/think_filter.h"
+
 #include <algorithm>
 
 #include "json.hpp"
@@ -13,131 +15,6 @@ namespace
 {
 
 using nlohmann::json;
-
-// Moves a <think>...</think> block out of a fully-assembled message's
-// content into its reasoning field (SPEC.md §9's "Thinking" step). An
-// unterminated <think> block is treated as reasoning through to the end of
-// the text rather than risk feeding half a tag into the protocol parser.
-// Every block is extracted, not just the first, and their contents are
-// concatenated into `reasoning` -- a model that emits two <think> blocks must
-// not leave the second one in the text handed to the protocol parser.
-void extract_think(Message &msg)
-{
-    const size_t open_len = 7;  // strlen("<think>")
-    const size_t close_len = 8; // strlen("</think>")
-    while (true)
-    {
-        size_t start = msg.content.find("<think>");
-        if (start == std::string::npos)
-            return;
-        size_t end = msg.content.find("</think>", start);
-        if (end == std::string::npos)
-        {
-            // Unterminated: everything after the tag is reasoning. Stops here
-            // rather than risk feeding half a tag to the protocol parser.
-            msg.reasoning += msg.content.substr(start + open_len);
-            msg.content = msg.content.substr(0, start);
-            return;
-        }
-        msg.reasoning += msg.content.substr(start + open_len, end - (start + open_len));
-        msg.content = msg.content.substr(0, start) + msg.content.substr(end + close_len);
-    }
-}
-
-// Splits a live token stream into assistant-text and think-text channels
-// for UI purposes (SPEC.md §15's /toggle_show_thinking), independent of the
-// canonical accumulation in Message::content (which always gets the raw,
-// untouched text -- this is a side channel, not a different source of truth).
-class ThinkStreamSplitter
-{
-  public:
-    ThinkStreamSplitter(std::function<void(const std::string &)> on_text,
-                        std::function<void(const std::string &)> on_think)
-        : on_text_(std::move(on_text)), on_think_(std::move(on_think))
-    {
-    }
-
-    void feed(const std::string &delta)
-    {
-        buffer_ += delta;
-        process();
-    }
-
-    // Emits whatever is still held back, at end of stream. process() keeps a
-    // partial tag in the buffer in case the next chunk completes it; once
-    // there is no next chunk, holding it back would silently drop it.
-    void flush()
-    {
-        if (buffer_.empty())
-            return;
-        const auto &sink = in_think_ ? on_think_ : on_text_;
-        if (sink)
-            sink(buffer_);
-        buffer_.clear();
-    }
-
-  private:
-    // How much of `s` can be emitted now without risking that a tag got
-    // split across two SSE chunks: if `s` ends with any proper prefix of
-    // `tag` (longest first), that prefix is held back in the buffer until
-    // the next chunk either completes the tag or proves it was literal text.
-    // Holds back at most tag.size()-1 bytes, so a stalled stream can leave
-    // up to 7 characters unshown until the next chunk or end of stream.
-    static size_t safe_emit_length(const std::string &s, const std::string &tag)
-    {
-        size_t max_hold = std::min(s.size(), tag.size() - 1);
-        for (size_t hold = max_hold; hold > 0; --hold)
-            if (tag.compare(0, hold, s, s.size() - hold, hold) == 0)
-                return s.size() - hold;
-        return s.size();
-    }
-
-    void process()
-    {
-        while (true)
-        {
-            const std::string &open_tag = "<think>";
-            const std::string &close_tag = "</think>";
-            if (!in_think_)
-            {
-                size_t pos = buffer_.find(open_tag);
-                if (pos == std::string::npos)
-                {
-                    size_t safe_len = safe_emit_length(buffer_, open_tag);
-                    if (safe_len > 0 && on_text_)
-                        on_text_(buffer_.substr(0, safe_len));
-                    buffer_.erase(0, safe_len);
-                    return;
-                }
-                if (pos > 0 && on_text_)
-                    on_text_(buffer_.substr(0, pos));
-                buffer_.erase(0, pos + open_tag.size());
-                in_think_ = true;
-            }
-            else
-            {
-                size_t pos = buffer_.find(close_tag);
-                if (pos == std::string::npos)
-                {
-                    size_t safe_len = safe_emit_length(buffer_, close_tag);
-                    if (safe_len > 0 && on_think_)
-                        on_think_(buffer_.substr(0, safe_len));
-                    buffer_.erase(0, safe_len);
-                    return;
-                }
-                if (pos > 0 && on_think_)
-                    on_think_(buffer_.substr(0, pos));
-                buffer_.erase(0, pos + close_tag.size());
-                in_think_ = false;
-            }
-        }
-    }
-
-    std::function<void(const std::string &)> on_text_;
-    std::function<void(const std::string &)> on_think_;
-    std::string buffer_;
-    bool in_think_ = false;
-};
 
 // True when the text opens a ```bash block and never closes it. Used only to
 // decide whether the DISPLAY needs a closing fence appended -- see
@@ -246,21 +123,31 @@ std::vector<std::pair<std::string, std::string>> Agent::request_headers() const
     return headers;
 }
 
+// The failure half of a request, shared by both paths: the two ways an HTTP
+// response can be unusable, worded identically whether the reply was streamed
+// or buffered. Returns false when `resp` is a failure, with `err` set.
+bool Agent::request_failed(const HttpResponse &resp, std::string &err)
+{
+    if (resp.status == 0)
+    {
+        err = "transport error: " + resp.error;
+        return true;
+    }
+    if (resp.status >= 400)
+    {
+        err = "HTTP " + std::to_string(resp.status) + ": " + resp.body;
+        return true;
+    }
+    return false;
+}
+
 bool Agent::run_blocking_request(const std::string &request_body, Message &out, std::string &err)
 {
     std::vector<std::pair<std::string, std::string>> headers = request_headers();
 
     HttpResponse resp = transport_.post(config_.llm_api_path, request_body, headers);
-    if (resp.status == 0)
-    {
-        err = "transport error: " + resp.error;
+    if (request_failed(resp, err))
         return false;
-    }
-    if (resp.status >= 400)
-    {
-        err = "HTTP " + std::to_string(resp.status) + ": " + resp.body;
-        return false;
-    }
     return codec_.decode_response(resp.body, out, err);
 }
 
@@ -314,11 +201,8 @@ bool Agent::run_streaming_request(const std::string &request_body, Message &out,
         err = decode_err;
         return false;
     }
-    if (resp.status == 0)
-    {
-        err = "transport error: " + resp.error;
+    if (request_failed(resp, err))
         return false;
-    }
     if (out.role.empty())
     {
         err = "no content received from stream";
@@ -437,6 +321,41 @@ std::vector<ToolResult> Agent::run_actions(const std::vector<Action> &actions)
         results.push_back(r);
     }
     return results;
+}
+
+TokenTotals token_totals(const std::vector<Message> &history)
+{
+    TokenTotals out;
+    long previous_prompt = -1;
+    long previous_completion = 0;
+    for (size_t i = 0; i < history.size(); ++i)
+    {
+        const Message &m = history[i];
+        if (m.role != "assistant" || m.prompt_tokens < 0)
+            continue; // not a reply, or a server that reported nothing
+
+        if (previous_prompt < 0)
+        {
+            out.sent += m.prompt_tokens; // first measured turn: all of it is new
+        }
+        else
+        {
+            // Everything the previous request already carried, plus the reply
+            // it produced, is in this prompt again. Clamped at zero because a
+            // shorter prompt means history was trimmed, not that tokens were
+            // un-sent.
+            const long already_seen = previous_prompt + previous_completion;
+            const long added = m.prompt_tokens - already_seen;
+            if (added > 0)
+                out.sent += added;
+        }
+        previous_prompt = m.prompt_tokens;
+        previous_completion = m.completion_tokens < 0 ? 0 : m.completion_tokens;
+
+        if (m.completion_tokens > 0)
+            out.received += m.completion_tokens;
+    }
+    return out;
 }
 
 long estimate_context_tokens(const std::vector<Message> &history)

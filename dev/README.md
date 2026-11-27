@@ -20,6 +20,10 @@ project document is relevant it is named in plain text (`SPEC.md`,
 - [capability_tests/README.md](capability_tests/README.md) — real end-to-end
   runs against the real model on real hardware, including the ones that failed
   and why, with the artifacts each run produced.
+- [CODE_SIZE.md](CODE_SIZE.md) — where the compiled code's 5,510 lines
+  actually go, by area and by file, and what each large part is paying for.
+  Measured at one commit, so it belongs here rather than in the project
+  documentation; `SPEC.md` §2–§3 is the architecture it describes.
 - `first_run_transcript.jsonl` — the six JSONL lines from the first successful
   on-device run, kept as the evidence that the loop works against a real small
   model.

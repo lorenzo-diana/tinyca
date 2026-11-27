@@ -126,6 +126,46 @@ class InputHistory
     bool draft_valid_ = false;
 };
 
+// ---- The terminal half: raw mode, redraw, TAB completion -------------------
+//
+// Lives here rather than in the CLI because it is the other half of the same
+// feature: KeyDecoder and EditBuffer above are pure, this is what needs a
+// terminal. Splitting them across two files meant the CLI owned 171 lines of
+// editor, which is not what a CLI is for.
+class LineEditor
+{
+  public:
+    LineEditor(std::vector<std::string> commands, std::vector<std::string> skill_names,
+               std::vector<std::string> session_names);
+
+    // Pre-loads lines the user typed in an earlier run of this session, so
+    // that after attaching to a session the up arrow walks the conversation
+    // that was restored rather than starting empty.
+    void seed_history(const std::vector<std::string> &lines);
+
+    // Returns false on EOF (Ctrl+D on an empty line, or closed stdin).
+    //
+    // Raw mode is entered and restored inside this call, so the terminal is
+    // only ever raw while a line is being typed. There is no cancel key:
+    // SIGINT is blocked in every thread (ControlThread::start) and consumed by
+    // sigwait, so Ctrl+C typed at this prompt aborts no task -- it is the
+    // control thread's, and there is no task in flight while we are here.
+    bool read_line(const std::string &prompt, std::string &out);
+
+  private:
+    // Applies one key. Returns whether the line or the cursor moved, i.e.
+    // whether a redraw is needed.
+    bool apply(const KeyEvent &key, EditBuffer &buffer);
+    void redraw(const std::string &prompt, size_t prompt_width, const EditBuffer &buffer);
+    void complete_in_place(const std::string &prompt, size_t prompt_width, EditBuffer &buffer);
+    std::vector<std::string> complete(const std::string &line) const;
+
+    std::vector<std::string> commands_;
+    std::vector<std::string> skill_names_;
+    std::vector<std::string> session_names_;
+    InputHistory history_;
+};
+
 // Number of columns a string occupies: its length minus any ANSI escape
 // sequences, which move no cursor. Needed to place the cursor after a prompt
 // that carries colour.

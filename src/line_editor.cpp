@@ -1,7 +1,13 @@
 // BSD 3-Clause License — see LICENSE at the repository root.
 #include "tinyca/line_editor.h"
 
+#include <termios.h>
+#include <unistd.h>
+
+#include <iostream>
+
 #include "tinyca/appearance.h"
+#include "tinyca/string_util.h"
 
 namespace tinyca
 {
@@ -281,6 +287,203 @@ void InputHistory::reset_position()
     position_ = entries_.size();
     draft_.clear();
     draft_valid_ = false;
+}
+
+LineEditor::LineEditor(std::vector<std::string> commands, std::vector<std::string> skill_names,
+                       std::vector<std::string> session_names)
+    : commands_(std::move(commands)), skill_names_(std::move(skill_names)), session_names_(std::move(session_names))
+{
+}
+
+// Pre-loads lines the user typed in an earlier run of this session, so
+// that after attaching to a session the up arrow walks the conversation that was
+// restored instead of starting empty -- the restored history is on screen
+// and in the model's context, so not having it under the arrow keys was
+// the odd one out.
+void LineEditor::seed_history(const std::vector<std::string> &lines)
+{
+    for (size_t i = 0; i < lines.size(); ++i)
+        history_.add(lines[i]);
+}
+
+// Returns false on EOF (Ctrl+D on an empty line, or closed stdin).
+//
+// Raw mode is entered and restored inside this call, so the terminal is
+// only ever raw while a line is being typed. There is no cancel key:
+// SIGINT is blocked in every thread (ControlThread::start) and consumed by
+// sigwait, so Ctrl+C typed at this prompt aborts no task -- it is the
+// control thread's, and there is no task in flight while we are here.
+bool LineEditor::read_line(const std::string &prompt, std::string &out)
+{
+    if (isatty(STDIN_FILENO) == 0)
+    {
+        std::cout << prompt;
+        return static_cast<bool>(std::getline(std::cin, out));
+    }
+
+    termios orig;
+    tcgetattr(STDIN_FILENO, &orig);
+    termios raw = orig;
+    raw.c_lflag &= ~(static_cast<unsigned long>(ICANON) | static_cast<unsigned long>(ECHO));
+    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VTIME] = 0;
+    tcsetattr(STDIN_FILENO, TCSANOW, &raw);
+
+    EditBuffer buffer;
+    KeyDecoder decoder;
+    const size_t prompt_width = display_width(prompt);
+    redraw(prompt, prompt_width, buffer);
+
+    bool eof = false;
+    while (true)
+    {
+        char c = 0;
+        const ssize_t n = read(STDIN_FILENO, &c, 1);
+        if (n <= 0)
+        {
+            eof = true;
+            break;
+        }
+
+        KeyEvent key;
+        if (!decoder.feed(c, key))
+            continue; // mid escape sequence
+
+        if (key.key == Key::Enter)
+        {
+            std::cout << "\n";
+            break;
+        }
+        if (key.key == Key::Eof && buffer.text.empty())
+        {
+            eof = true;
+            break;
+        }
+        if (key.key == Key::Tab)
+        {
+            complete_in_place(prompt, prompt_width, buffer);
+            continue;
+        }
+        if (!apply(key, buffer))
+            continue; // nothing moved, nothing to redraw
+
+        redraw(prompt, prompt_width, buffer);
+    }
+
+    tcsetattr(STDIN_FILENO, TCSANOW, &orig);
+    out = buffer.text;
+    history_.add(out);
+    return !eof;
+}
+
+// Applies one key. Returns whether the line or the cursor moved, i.e.
+// whether a redraw is needed.
+bool LineEditor::apply(const KeyEvent &key, EditBuffer &buffer)
+{
+    switch (key.key)
+    {
+    case Key::Char:
+        buffer.insert(key.ch);
+        return true;
+    case Key::Backspace:
+        buffer.backspace();
+        return true;
+    case Key::Delete:
+        buffer.erase_at();
+        return true;
+    case Key::Left:
+        buffer.move_left();
+        return true;
+    case Key::Right:
+        buffer.move_right();
+        return true;
+    case Key::Home:
+        buffer.move_home();
+        return true;
+    case Key::End:
+        buffer.move_end();
+        return true;
+    case Key::KillToStart:
+        buffer.kill_to_start();
+        return true;
+    case Key::KillToEnd:
+        buffer.kill_to_end();
+        return true;
+    case Key::KillWordBack:
+        buffer.kill_word_back();
+        return true;
+    case Key::Up:
+        return history_.previous(buffer);
+    case Key::Down:
+        return history_.next(buffer);
+    default:
+        return false;
+    }
+}
+
+// Repaints the line: carriage return, prompt, text, erase to end of line,
+// then place the cursor. Erasing matters -- after a backspace or a shorter
+// history entry the old tail would otherwise stay on screen. The cursor
+// column counts the prompt's VISIBLE width, so its colour codes do not
+// push the cursor to the right.
+void LineEditor::redraw(const std::string &prompt, size_t prompt_width, const EditBuffer &buffer)
+{
+    std::cout << "\r" << prompt << buffer.text << "\x1b[K\r";
+    const size_t column = prompt_width + buffer.cursor;
+    if (column > 0)
+        std::cout << "\x1b[" << column << "C";
+    std::cout << std::flush;
+}
+
+void LineEditor::complete_in_place(const std::string &prompt, size_t prompt_width, EditBuffer &buffer)
+{
+    // Completion applies to the text before the cursor -- what is being
+    // typed -- and leaves anything after it alone.
+    const std::string typed = buffer.text.substr(0, buffer.cursor);
+    const std::vector<std::string> matches = complete(typed);
+    if (matches.size() == 1)
+    {
+        const std::string suffix = matches[0].substr(typed.size());
+        for (size_t i = 0; i < suffix.size(); ++i)
+            buffer.insert(suffix[i]);
+    }
+    else if (matches.size() > 1)
+    {
+        std::cout << "\n";
+        for (const auto &m : matches)
+            std::cout << m << "  ";
+        std::cout << "\n";
+    }
+    redraw(prompt, prompt_width, buffer);
+}
+
+std::vector<std::string> LineEditor::complete(const std::string &line) const
+{
+    std::vector<std::string> candidates;
+    const std::string rename_prefix = "/rename ";
+    if (starts_with(line, rename_prefix))
+    {
+        const std::string typed = line.substr(rename_prefix.size());
+        for (const auto &name : session_names_)
+            if (starts_with(name, typed))
+                candidates.push_back(rename_prefix + name);
+        return candidates;
+    }
+    if (starts_with(line, "/"))
+    {
+        for (const auto &cmd : commands_)
+            if (starts_with(cmd, line))
+                candidates.push_back(cmd);
+    }
+    else if (starts_with(line, "show_skill:"))
+    {
+        const std::string prefix = "show_skill:";
+        const std::string typed = line.substr(prefix.size());
+        for (const auto &s : skill_names_)
+            if (starts_with(s, typed))
+                candidates.push_back(prefix + s);
+    }
+    return candidates;
 }
 
 size_t display_width(const std::string &text)

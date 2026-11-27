@@ -355,7 +355,6 @@ FilterResult CommandFilter::check_tokens_only(const std::string &command) const
         if (rejected)
         {
             result.allowed = false;
-            result.offending_token = head;
             result.reason = (mode_ == FilterMode::Whitelist) ? "'" + head + "' is not in the whitelist"
                                                              : "'" + head + "' is on the blacklist";
             return result;

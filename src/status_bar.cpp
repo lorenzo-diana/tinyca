@@ -65,6 +65,19 @@ std::string one_line_plain(const std::string &text)
     return out;
 }
 
+// Columns a string occupies. Not its byte count: the traffic field's arrows
+// are three bytes each in UTF-8, and padding by bytes left the bar four
+// columns short of the terminal width, which shows as an unpainted strip at
+// the right-hand end. A UTF-8 continuation byte (10xxxxxx) occupies no column.
+size_t columns_of(const std::string &text)
+{
+    size_t columns = 0;
+    for (size_t i = 0; i < text.size(); ++i)
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80)
+            ++columns;
+    return columns;
+}
+
 } // namespace
 
 const AgentStatusRow kStatuses[] = {
@@ -124,8 +137,19 @@ std::string render_status_bar(const StatusInfo &info, const Appearance &style, s
     const std::string used_text =
         info.tokens_used < 0 ? std::string("?") : (info.tokens_estimated ? "~" : "") + std::to_string(info.tokens_used);
     const std::string limit_text = info.tokens_limit <= 0 ? std::string("?") : std::to_string(info.tokens_limit);
-    const std::string token_field = " | Token " + used_text + " / " + limit_text + " ";
-    const size_t kModelMinimum = 16; // below this a model name says nothing
+    const std::string token_field = " | Token " + used_text + " / " + limit_text;
+
+    // Cumulative traffic, each token counted once (token_totals in agent.h):
+    // up is what was sent, down is what came back.
+    const std::string sent_text = info.tokens_sent < 0 ? std::string("?") : std::to_string(info.tokens_sent);
+    const std::string received_text =
+        info.tokens_received < 0 ? std::string("?") : std::to_string(info.tokens_received);
+    const std::string traffic_field = " | \xE2\x86\x91 " + sent_text + " - \xE2\x86\x93 " + received_text + " ";
+    // How much of the model name is worth keeping before a FIELD is dropped
+    // instead. Six columns is enough to recognise which model is answering
+    // ("Qwen3-~"), and the numbers are why the fields exist: at 80 columns a
+    // 25-character name with no counters at all was the worse trade.
+    const size_t kNameFloor = 6;
 
     // Measured against the LONGEST status, not the current one: deciding per
     // draw made the labels flip between forms as the status changed, which
@@ -140,50 +164,98 @@ std::string render_status_bar(const StatusInfo &info, const Appearance &style, s
             widest_prefix = candidate;
     }
 
-    std::string label_a = full_a;
-    std::string label_b = full_b;
-    const size_t full_fixed =
-        widest_prefix + full_a.size() + supported_text.size() + full_b.size() + shown_text.size() + token_field.size();
-    if (full_fixed + model.size() > width && full_fixed + kModelMinimum > width)
+    // Four forms of the right-hand side, best first. The narrower a terminal
+    // gets, the more it has to give up -- but it gives up a WHOLE field, never
+    // half of one: slicing the fixed text mid-number ("| Token 702 / 163") is
+    // worse than not showing it, and that is what cutting by width alone did
+    // once the traffic field was added.
+    //
+    // Order of what survives: the status, then whether reasoning is on, then
+    // how full the context is, and last the cumulative traffic -- a running
+    // total matters less, moment to moment, than how close the window is to
+    // full.
+    // One construction rule for all four, so the width that was measured and
+    // the line that is printed cannot disagree: the only differences are which
+    // labels and which trailing fields a form carries.
+    const bool form_full_labels[4] = {true, false, false, false};
+    const std::string form_tail[4] = {token_field + traffic_field, token_field + traffic_field, token_field, " "};
+
+    // "YES" is the longest of {?, NO, YES}, so each width is computed as if
+    // the answer were always YES: otherwise the model name shifted by a
+    // character the moment the thinking field resolved.
+    const size_t yes_allowance = 3 - supported_text.size();
+    size_t form_fixed[4] = {0, 0, 0, 0};
+    for (size_t i = 0; i < 4; ++i)
     {
-        label_a = short_a;
-        label_b = short_b;
+        const std::string candidate = (form_full_labels[i] ? full_a : short_a) + supported_text +
+                                      (form_full_labels[i] ? full_b : short_b) + shown_text + form_tail[i];
+        form_fixed[i] = widest_prefix + columns_of(candidate) + yes_allowance;
     }
 
-    const std::string suffix = label_a + supported_text + label_b + shown_text + token_field;
-    // AUDIT NOTE: width, truncation and padding are all BYTE counts. The fixed
-    // text is ASCII, so the only input that can make bytes differ from columns
-    // is the model name -- a multi-byte name is truncated mid-character and
-    // over-padded, which shows as one broken glyph and a short background, not
-    // as a wrapped bar. Server model names are ASCII in practice.
+    // TWO passes, not one. A single loop that stopped at the first form which
+    // merely FITS keeps the richest labels and starves the model name: at 120
+    // columns it showed "a-ve~" with full labels, where the terse labels would
+    // have left 30 columns of name. So: first ask for a form that fits AND
+    // leaves the name readable; only if none does, take the first that fits at
+    // all; and if nothing fits, the shortest form with the hard cut below.
+    size_t chosen = 3;
+    bool found = false;
+    for (size_t i = 0; i < 4 && !found; ++i)
+        if (form_fixed[i] + kNameFloor <= width)
+        {
+            chosen = i;
+            found = true;
+        }
+    for (size_t i = 0; i < 4 && !found; ++i)
+        if (form_fixed[i] <= width)
+        {
+            chosen = i;
+            found = true;
+        }
+    const std::string label_a = form_full_labels[chosen] ? full_a : short_a;
+    const std::string label_b = form_full_labels[chosen] ? full_b : short_b;
+    const std::string tail = form_tail[chosen];
+    const std::string suffix = label_a + supported_text + label_b + shown_text + tail;
     // The model name is the only unbounded field, so it is what gets cut: the
-    // status is the part being watched. It is cut to fit the WIDEST status and
-    // the longest thinking answer rather than the current ones -- sized per
-    // draw, the name grew and shrank every time either changed, which reads as
-    // the field jittering (observed against a live server whose name is 44
-    // characters). What still moves it is the token count's own printed width
-    // (3 digits to 4, or the estimate's "~"), which only padding the number
-    // could hide, and a padded count looks like a column of its own.
-    // "YES" is the longest of {?, NO, YES}, so the budget is computed as if the
-    // answer were always YES: otherwise the name shifted by a character the
-    // moment the thinking field resolved.
-    const size_t widest_suffix = suffix.size() + (3 - supported_text.size());
+    // status is the part being watched. It is cut to fit the WIDEST status
+    // rather than the current one -- sized per draw, the name grew and shrank
+    // every time the status changed, which reads as the field jittering
+    // (observed against a live server whose name is 44 characters). What still
+    // moves it is a number's own printed width, which only padding could hide,
+    // and a padded count looks like a column of its own.
+    //
+    // AUDIT NOTE: a multi-byte model name is truncated by BYTES here, so it
+    // can be cut mid-character -- one broken glyph. Everything else counts
+    // columns (columns_of), so the bar's width and padding are right even with
+    // the traffic field's arrows. Server model names are ASCII in practice.
+    const size_t widest_suffix = columns_of(suffix) + yes_allowance;
 
     std::string shown_model = model;
-    if (widest_prefix + shown_model.size() + widest_suffix > width)
+    if (widest_prefix + columns_of(shown_model) + widest_suffix > width)
     {
         const size_t fixed = widest_prefix + widest_suffix;
         shown_model = (fixed + 2 > width) ? std::string() : model.substr(0, width - fixed - 1) + "~";
     }
 
     const std::string plain = prefix + shown_model + suffix;
-    if (plain.size() > width)
+    const size_t plain_columns = columns_of(plain);
+    if (plain_columns > width)
     {
         // Narrower than the fixed text itself. One line that fits matters more
         // than the YES/NO colours here: a bar that wraps pushes the terminal's
         // bottom row up and leaves a stripe of itself in the middle of the
         // output.
-        return bar + plain.substr(0, width) + (bar.empty() ? "" : "\x1b[0m");
+        // Cut on a character boundary: splitting a multi-byte arrow in half
+        // leaves the terminal with an incomplete sequence to draw.
+        size_t cut = 0, seen = 0;
+        while (cut < plain.size() && seen < width)
+        {
+            ++cut;
+            while (cut < plain.size() && (static_cast<unsigned char>(plain[cut]) & 0xC0) == 0x80)
+                ++cut;
+            ++seen;
+        }
+        return bar + plain.substr(0, cut) + (bar.empty() ? "" : "\x1b[0m");
     }
 
     const std::string supported_styled = styled(supported_text,
@@ -193,12 +265,12 @@ std::string render_status_bar(const StatusInfo &info, const Appearance &style, s
                                                 bar);
     const std::string shown_styled = styled(shown_text, info.thinking_shown ? style.status_yes : style.status_no, bar);
 
-    std::string out = bar + prefix + shown_model + label_a + supported_styled + label_b + shown_styled + token_field;
+    std::string out = bar + prefix + shown_model + label_a + supported_styled + label_b + shown_styled + tail;
 
     // Padded with spaces so the background covers the whole width. ESC[K also
     // clears to the end of the line, but it does not paint the background on
     // every terminal, and being visible is this bar's whole job.
-    out += std::string(width - plain.size(), ' ');
+    out += std::string(width - plain_columns, ' ');
     if (!bar.empty())
         out += "\x1b[0m";
     return out;
@@ -327,6 +399,15 @@ void StatusBar::set_tokens(int used, bool estimated, int limit)
     info_.tokens_used = used;
     info_.tokens_estimated = estimated;
     info_.tokens_limit = limit;
+    draw();
+}
+
+void StatusBar::set_traffic(long sent, long received)
+{
+    if (info_.tokens_sent == sent && info_.tokens_received == received)
+        return;
+    info_.tokens_sent = sent;
+    info_.tokens_received = received;
     draw();
 }
 

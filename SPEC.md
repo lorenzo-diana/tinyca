@@ -877,6 +877,12 @@ Each field reports measured state, never configuration:
 
 - The **model** is the name the server returns with its reply, not
   `llm.model_id` (which is only what was requested, see §3).
+- **↑ sent / ↓ received** is cumulative traffic with each token counted once:
+  a request resends the whole history, so the new input of turn N is
+  `prompt(N) - (prompt(N-1) + completion(N-1))` and only that is added. The
+  totals are reconstructed from the transcript on a restore -- which is why a
+  `response` entry records its own counts -- so they continue rather than
+  restarting at zero, with or without `--no-replay`.
 - **Token X / Y** is the server's own count for the last turn against
   `llm.context_tokens`. A server that reports no usage gets TinyCA's bytes/4
   estimate, marked `~`: the same estimator the context-budget abort uses (§9),

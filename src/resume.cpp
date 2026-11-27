@@ -99,6 +99,11 @@ bool load_session(const std::string &path, ResumedSession &out, std::string &err
         {
             m.role = "assistant";
             m.content = payload.value("content", "");
+            // Replayed so the session's cumulative token counters survive a
+            // restore: without them a resumed conversation would start again
+            // from zero and under-report what it has cost.
+            m.prompt_tokens = payload.value("prompt_tokens", -1);
+            m.completion_tokens = payload.value("completion_tokens", -1);
         }
         else if (kind == "tool_result")
         {
