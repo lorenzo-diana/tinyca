@@ -663,6 +663,63 @@ void test_empty_turn_is_retried_once_then_reported()
     control.stop();
 }
 
+// Reasoning and fence-based stop sequences cannot coexist: the server matches
+// a stop sequence against the thinking and the answer as ONE stream, and a
+// thinking model drafts the very block it is about to emit. The reply then
+// carries thinking and NO content, and the server says it stopped normally.
+//
+// Measured against Qwen3-30B-A3B-Thinking-2507: with TinyCA's stop sequences,
+// 4,141 characters of reasoning and empty content; without them, the same
+// prompt produced the command. Treating that as an "empty reply" sent the
+// model a nudge about something it had not done, it reasoned to the same
+// place, and the second empty reply aborted the task -- a loop that cost
+// minutes per turn on a 30B.
+void test_reasoning_cut_by_a_stop_sequence_retries_without_them()
+{
+    int port = 18216;
+    const std::string req_log = "build/tests/agent_req_" + std::to_string(port) + ".jsonl";
+    MockServer mock("tests/fixtures/reasoning_stopped_by_stop_sequence.json", req_log, port, 3);
+
+    Config cfg = base_config(port);
+    HttpTransport transport(cfg.llm_base_url, 5, 10);
+    OpenAIChatCodec codec;
+    FencedProtocol protocol;
+    Executor executor(cfg.agent_work_dir, cfg.tools_bash_timeout_s, cfg.tools_output_head_lines,
+                      cfg.tools_output_tail_lines, cfg.tools_output_max_bytes);
+    CommandFilter filter(FilterMode::Whitelist, split(cfg.tools_whitelist, ','), {}, false, {});
+    Logger logger(cfg.agent_transcript_log_path, 0, 0, LogLevel::Info);
+    ControlThread control(&transport, &executor);
+    control.start();
+
+    Agent agent(transport, codec, protocol, executor, filter, logger, control, cfg);
+    std::vector<Message> history;
+    std::string final_text = agent.run_task(history, "how many files are there?");
+
+    TINYCA_CHECK_EQ(final_text, std::string("There are 4 files."));
+
+    // The cut turn left NO trace in the conversation: no empty assistant
+    // message, and above all no nudge telling the model its reply was empty.
+    for (size_t i = 0; i < history.size(); ++i)
+        TINYCA_CHECK(history[i].content.find("your last reply was empty") == std::string::npos);
+
+    // The first request carried stop sequences; the retry and everything after
+    // it carried none.
+    std::vector<std::string> bodies;
+    {
+        std::ifstream f(req_log);
+        std::string line;
+        while (std::getline(f, line))
+            if (!line.empty())
+                bodies.push_back(line);
+    }
+    TINYCA_CHECK_EQ(bodies.size(), static_cast<size_t>(3));
+    TINYCA_CHECK(bodies[0].find("\"stop\"") != std::string::npos);
+    TINYCA_CHECK(bodies[1].find("\"stop\"") == std::string::npos);
+    TINYCA_CHECK(bodies[2].find("\"stop\"") == std::string::npos);
+
+    control.stop();
+}
+
 // Twice empty (the second one whitespace-only, which must count as empty) is
 // reported as an abort rather than retried forever or returned as an answer.
 void test_two_empty_turns_abort()
@@ -804,6 +861,7 @@ void run_all_tests()
     TINYCA_RUN(test_created_skill_is_announced_and_can_require_confirmation);
     TINYCA_RUN(test_confirm_required_skill_creation_can_be_declined);
     TINYCA_RUN(test_empty_turn_is_retried_once_then_reported);
+    TINYCA_RUN(test_reasoning_cut_by_a_stop_sequence_retries_without_them);
     TINYCA_RUN(test_two_empty_turns_abort);
     TINYCA_RUN(test_served_model_is_recorded_and_mismatch_warned);
 }

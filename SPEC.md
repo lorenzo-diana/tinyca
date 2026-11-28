@@ -768,6 +768,14 @@ or resumed, so returning to a session does not start with an empty history
 line are pure, terminal-free pieces (`include/tinyca/line_editor.h`) so they can be
 tested without a pty; raw mode, redraw and completion stay in the CLI.
 
+The line is kept to ONE terminal row: a line wider than the terminal scrolls
+horizontally rather than wrapping. Wrapping moves the terminal to the next row,
+and since the redraw returns to column 0 with `\r`, every keystroke past the
+edge repainted the whole line one row lower. Which slice is visible is a pure
+function of (length, cursor, room, previous window), so the scrolling rule is
+tested without a terminal; the window moves only when the cursor would leave
+it, because text sliding under a stationary cursor cannot be read.
+
 Completion is TAB-triggered against a small fixed set of candidates —
 the slash commands (§12); after a line starts with `show_skill:`, the discovered
 skill names (§7); and after `/rename `, the stored session names (§12.3) — the

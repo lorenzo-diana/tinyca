@@ -130,6 +130,16 @@ class Agent
     // connected, or the server answered 4xx/5xx. Shared so both request paths
     // word the same failure the same way.
     static bool request_failed(const HttpResponse &resp, std::string &err);
+
+    // Set once a reply carries reasoning. From then on no stop sequences are
+    // sent, because the server matches them against the reasoning and the
+    // answer as ONE stream of generated text (SPEC.md §6.1): a fence-based
+    // stop therefore fires inside the model's own thinking, which drafts the
+    // very block it is about to emit. Measured against
+    // Qwen3-30B-A3B-Thinking: with TinyCA's stop sequences the reply came
+    // back with 4,141 characters of reasoning and EMPTY content; without
+    // them, the same prompt produced the fenced command.
+    bool reasoning_seen_ = false;
     bool run_blocking_request(const std::string &request_body, Message &out, std::string &err);
     bool run_streaming_request(const std::string &request_body, Message &out, std::string &err);
     std::vector<ToolResult> run_actions(const std::vector<Action> &actions);

@@ -75,7 +75,15 @@ void test_fenced_augment_request_sets_stop_sequences()
     FencedProtocol proto;
     RequestOptions opts;
     proto.augment_request(opts);
-    TINYCA_CHECK_EQ(opts.stop_sequences.size(), static_cast<size_t>(2));
+    // ONE form, and it must require a newline after the fence: anything that
+    // can match an OPENING "```bash" stops a reasoning model the instant it
+    // starts the answer, because the thinking precedes it in the same stream.
+    TINYCA_CHECK_EQ(opts.stop_sequences.size(), static_cast<size_t>(1));
+    TINYCA_CHECK_EQ(opts.stop_sequences[0], std::string("\n```\n"));
+    const std::string opening_fence = "some reasoning text\n```bash\nls\n";
+    TINYCA_CHECK(opening_fence.find(opts.stop_sequences[0]) == std::string::npos);
+    const std::string past_closing = "```bash\nls\n```\nand then output";
+    TINYCA_CHECK(past_closing.find(opts.stop_sequences[0]) != std::string::npos);
     TINYCA_CHECK(opts.tools_json.empty());
     TINYCA_CHECK(!proto.supports_parallel());
 }

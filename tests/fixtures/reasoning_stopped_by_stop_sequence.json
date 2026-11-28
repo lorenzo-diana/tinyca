@@ -1,0 +1,17 @@
+{
+  "scenario": "reasoning_stopped_by_stop_sequence",
+  "comment": "What a thinking model does when a fence-based stop sequence fires inside its reasoning: thinking arrives, content is empty, and the server says it stopped normally. Measured against Qwen3-30B-A3B-Thinking-2507. The second response is what the same turn produces once the stop sequences are dropped.",
+  "responses": [
+    {
+      "reasoning_content": "The user wants a file count. I could write ```bash\nls | wc -l\n``` which counts lines. That looks right, so that is the answer.\n",
+      "content": ""
+    },
+    {
+      "reasoning_content": "Same reasoning as before; this time nothing cut me off.\n",
+      "content": "```bash\nls -1 | wc -l\n```\n"
+    },
+    {
+      "content": "There are 4 files."
+    }
+  ]
+}

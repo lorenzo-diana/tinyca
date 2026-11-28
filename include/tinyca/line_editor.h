@@ -164,7 +164,29 @@ class LineEditor
     std::vector<std::string> skill_names_;
     std::vector<std::string> session_names_;
     InputHistory history_;
+    size_t view_start_ = 0; // first visible byte, for a line wider than the terminal
 };
+
+// Which slice of the line is on screen, when the line is longer than the
+// terminal is wide.
+//
+// A single-line editor must never print more columns than the terminal holds.
+// The moment it does, the terminal wraps to the next row, and the next
+// redraw's "\r" returns to column 0 of THAT row -- so every keystroke
+// repainted the whole line one row lower. Measured in a 40-column terminal:
+// six stacked copies of the same line, one per character typed past the edge.
+//
+// So the view scrolls horizontally instead. `room` is how many columns are
+// available after the prompt; `previous_start` is where the window was last
+// time, which is what keeps it from jumping about while the cursor moves
+// inside it.
+struct LineView
+{
+    size_t start = 0;  // first byte of the line that is visible
+    size_t length = 0; // how many bytes are visible
+};
+
+LineView visible_line(size_t text_length, size_t cursor, size_t room, size_t previous_start);
 
 // Number of columns a string occupies: its length minus any ANSI escape
 // sequences, which move no cursor. Needed to place the cursor after a prompt

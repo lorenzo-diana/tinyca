@@ -491,6 +491,14 @@ A `termios` raw-mode editor (no readline dependency):
 | `Ctrl+D` | EOF on an empty line (same as `/quit`) |
 | `TAB` | Complete slash commands, skill names after `show_skill:`, session names after `/rename ` |
 
+A line longer than the terminal is wide **scrolls horizontally**: the input
+line always occupies exactly one row, and the view follows the cursor, moving
+only when the cursor would leave the visible window. (Printing such a line in
+full wrapped the terminal to the next row, and the next redraw then repainted
+the line one row lower — one stacked copy per keystroke.) One column is left
+unused at the right, because writing into the last one makes many terminals
+wrap immediately.
+
 Text is inserted at the cursor, so a typo in the middle of a long task does not
 mean retyping it. Both encodings of Home/End are accepted (`ESC[H`/`ESC[F` and
 `ESC[1~`/`ESC[4~`), because terminals disagree and the numeric forms are what

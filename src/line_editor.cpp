@@ -1,6 +1,7 @@
 // BSD 3-Clause License — see LICENSE at the repository root.
 #include "tinyca/line_editor.h"
 
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 
@@ -331,6 +332,7 @@ bool LineEditor::read_line(const std::string &prompt, std::string &out)
 
     EditBuffer buffer;
     KeyDecoder decoder;
+    view_start_ = 0; // a new line starts at its beginning, however the last one scrolled
     const size_t prompt_width = display_width(prompt);
     redraw(prompt, prompt_width, buffer);
 
@@ -426,10 +428,31 @@ bool LineEditor::apply(const KeyEvent &key, EditBuffer &buffer)
 // history entry the old tail would otherwise stay on screen. The cursor
 // column counts the prompt's VISIBLE width, so its colour codes do not
 // push the cursor to the right.
+// How wide the terminal is, for the one decision that needs it. Its own
+// ioctl rather than a shared helper: the status bar asks for rows AND columns
+// at draw time for a different purpose, and coupling the editor to the status
+// bar for three lines of syscall would be the worse trade. 80 is the
+// conventional answer when the terminal will not say.
+size_t terminal_columns()
+{
+    struct winsize ws;
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0 && ws.ws_col > 0)
+        return static_cast<size_t>(ws.ws_col);
+    return 80;
+}
+
 void LineEditor::redraw(const std::string &prompt, size_t prompt_width, const EditBuffer &buffer)
 {
-    std::cout << "\r" << prompt << buffer.text << "\x1b[K\r";
-    const size_t column = prompt_width + buffer.cursor;
+    // One column is left unused: writing into the last one makes many
+    // terminals wrap immediately, which is the very thing this avoids.
+    const size_t columns = terminal_columns();
+    const size_t room = columns > prompt_width + 1 ? columns - prompt_width - 1 : 1;
+
+    const LineView view = visible_line(buffer.text.size(), buffer.cursor, room, view_start_);
+    view_start_ = view.start;
+
+    std::cout << "\r" << prompt << buffer.text.substr(view.start, view.length) << "\x1b[K\r";
+    const size_t column = prompt_width + (buffer.cursor - view.start);
     if (column > 0)
         std::cout << "\x1b[" << column << "C";
     std::cout << std::flush;
@@ -484,6 +507,27 @@ std::vector<std::string> LineEditor::complete(const std::string &line) const
                 candidates.push_back(prefix + s);
     }
     return candidates;
+}
+
+LineView visible_line(size_t text_length, size_t cursor, size_t room, size_t previous_start)
+{
+    LineView view;
+    if (room == 0)
+        return view;
+
+    view.start = previous_start > text_length ? 0 : previous_start;
+    // Scroll only as far as it must: the cursor leaving one edge pulls the
+    // window by exactly what is needed, so typing in the middle of a long line
+    // does not make the text slide under the cursor.
+    if (cursor < view.start)
+        view.start = cursor;
+    else if (cursor >= view.start + room)
+        view.start = cursor - room + 1;
+
+    view.length = text_length - view.start;
+    if (view.length > room)
+        view.length = room;
+    return view;
 }
 
 size_t display_width(const std::string &text)

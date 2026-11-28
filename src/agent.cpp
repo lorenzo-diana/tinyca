@@ -421,6 +421,13 @@ std::string Agent::run_task(std::vector<Message> &history, const std::string &us
         if (!stop_overrides.empty())
             options.stop_sequences = stop_overrides;
 
+        // A reasoning model gets none: see Agent::reasoning_seen_. The
+        // operator's own protocol.stop_sequences is dropped too -- it would
+        // break the turn in exactly the same way.
+        if (reasoning_seen_)
+            options.stop_sequences.clear();
+        const bool sent_stop_sequences = !options.stop_sequences.empty();
+
         // Each turn's streamed text otherwise runs directly into the
         // previous turn's with no separator -- the live UI has no other
         // signal that a new turn (new fenced block, new tool call) started.
@@ -455,6 +462,29 @@ std::string Agent::run_task(std::vector<Message> &history, const std::string &us
                                                 "', not llm.model_id '" + config_.llm_model_id +
                                                 "' (llm.model_id is a label; llama-server ignores it)");
         }
+
+        // Stop sequences versus reasoning. A reply with reasoning but no
+        // content, that the server says stopped normally, is the signature of
+        // a stop sequence firing inside the thinking: the model never got to
+        // write its answer. Retrying the SAME turn without stop sequences
+        // costs one generation; treating it as an "empty reply" instead sent
+        // the model a nudge about something it had not done, it reasoned its
+        // way to the same place, and the second empty reply aborted the task.
+        if (sent_stop_sequences && assistant.finish_reason != "length" && trim(assistant.content).empty() &&
+            !assistant.reasoning.empty())
+        {
+            logger_.log(LogLevel::Warn, "generation stopped inside the model's reasoning (" +
+                                            std::to_string(assistant.reasoning.size()) +
+                                            " chars of thinking, no answer): a stop sequence matched the "
+                                            "reasoning. Retrying this turn without stop sequences.");
+            reasoning_seen_ = true;
+            continue; // same turn, nothing recorded in history, no empty-turn strike
+        }
+        // Any reasoning at all is enough to stop sending them: whether a fence
+        // appears in the thinking varies per turn, so a turn that survived
+        // says nothing about the next one.
+        if (!assistant.reasoning.empty())
+            reasoning_seen_ = true;
 
         if (config_.protocol_strip_think)
             extract_think(assistant);

@@ -242,6 +242,57 @@ void test_history_rejects_control_bytes()
     TINYCA_CHECK_EQ(b.text, std::string("ls -la"));
 }
 
+// A line longer than the terminal is wide. Without a window, printing it
+// wrapped the terminal to the next row, and the next redraw's "\r" landed
+// there -- so every keystroke stacked another copy of the line (measured in a
+// 40-column terminal: six copies).
+void test_visible_line_keeps_the_cursor_on_one_row()
+{
+    // Short enough to fit: no scrolling, the whole line is shown.
+    LineView v = visible_line(5, 5, 20, 0);
+    TINYCA_CHECK_EQ(v.start, static_cast<size_t>(0));
+    TINYCA_CHECK_EQ(v.length, static_cast<size_t>(5));
+
+    // Typing past the right edge pulls the window by exactly one.
+    v = visible_line(21, 21, 20, 0);
+    TINYCA_CHECK_EQ(v.start, static_cast<size_t>(2)); // cursor 21 must be visible
+    TINYCA_CHECK_EQ(v.length, static_cast<size_t>(19));
+    TINYCA_CHECK(v.start + v.length <= 21);
+
+    // Moving back past the left edge pulls it the other way, to the cursor.
+    v = visible_line(100, 3, 20, 40);
+    TINYCA_CHECK_EQ(v.start, static_cast<size_t>(3));
+
+    // Moving INSIDE the window does not move it: text sliding under a cursor
+    // that has not left the screen is unreadable.
+    v = visible_line(100, 45, 20, 40);
+    TINYCA_CHECK_EQ(v.start, static_cast<size_t>(40));
+    TINYCA_CHECK_EQ(v.length, static_cast<size_t>(20));
+
+    // Home on a scrolled line shows the beginning again.
+    v = visible_line(100, 0, 20, 60);
+    TINYCA_CHECK_EQ(v.start, static_cast<size_t>(0));
+
+    // A window remembered from a longer line must not point past a shorter
+    // one -- which is what history recall does.
+    v = visible_line(4, 4, 20, 60);
+    TINYCA_CHECK_EQ(v.start, static_cast<size_t>(0));
+    TINYCA_CHECK_EQ(v.length, static_cast<size_t>(4));
+
+    // No room at all: nothing is drawn rather than something wrapped.
+    v = visible_line(50, 10, 0, 0);
+    TINYCA_CHECK_EQ(v.length, static_cast<size_t>(0));
+
+    // The window never exceeds the room it was given, at any cursor position.
+    for (size_t cursor = 0; cursor <= 200; ++cursor)
+    {
+        const LineView w = visible_line(200, cursor, 37, cursor > 50 ? 50 : 0);
+        TINYCA_CHECK(w.length <= 37);
+        TINYCA_CHECK(w.start <= cursor);          // the cursor is never left of the window
+        TINYCA_CHECK(cursor <= w.start + 37);     // nor right of it
+    }
+}
+
 void test_display_width_ignores_escapes()
 {
     TINYCA_CHECK_EQ(display_width("> "), static_cast<size_t>(2));
@@ -259,6 +310,7 @@ void run_all_tests()
     TINYCA_RUN(test_history_walk_preserves_the_draft);
     TINYCA_RUN(test_history_ignores_blanks_and_repeats);
     TINYCA_RUN(test_history_rejects_control_bytes);
+    TINYCA_RUN(test_visible_line_keeps_the_cursor_on_one_row);
     TINYCA_RUN(test_display_width_ignores_escapes);
 }
 

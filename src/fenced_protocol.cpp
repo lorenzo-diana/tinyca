@@ -11,7 +11,18 @@ void FencedProtocol::augment_request(RequestOptions &options)
 
 std::vector<std::string> FencedProtocol::stop_sequences() const
 {
-    return {"```\n", "\n```"};
+    // One form, and deliberately the one that needs a newline AFTER the fence:
+    // it matches a CLOSING fence the model is continuing past, and cannot
+    // match the opening "```bash". The previous pair included "\n```", which
+    // matched the opening fence of the answer whenever anything preceded it --
+    // harmless for a model that starts its reply with the fence, fatal for a
+    // reasoning model, whose thinking comes first in the same stream.
+    //
+    // Measured on Qwen3-4B-Instruct: with the old pair the reply came back as
+    // "```bash\nls -1 | wc -l" -- the closing fence eaten by the stop, which
+    // is why the display had to re-add one. With this form the reply is the
+    // whole block, and a model invited to explain after it is still cut off.
+    return {"\n```\n"};
 }
 
 // HOW TO READ THIS FUNCTION
